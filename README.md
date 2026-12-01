@@ -95,6 +95,8 @@ prometheus.scrape "dispatcher" {
 | `dispatcher_oldest_job_seconds{status}` | How long the oldest `queued` job has waited, and the oldest `running` job has run. A value that keeps climbing means a stuck queue or a hung job |
 | `dispatcher_workers` | Jobs that can run at once |
 | `dispatcher_info{version}` | Always 1; shows the running version |
+| `dispatcher_gateway_ready` | 1 if the redaction gateway can run. At 0 nothing can be sent to Claude; worth an alert |
+| `dispatcher_terms{section}` | Entries in `terms.yaml`: `identifiers`, `architecture` and `ignore`. Missing while the gateway is broken |
 
 | `event` | Level | Fields |
 | --- | --- | --- |
@@ -105,7 +107,8 @@ prometheus.scrape "dispatcher" {
 | `rejected` | info | `reason` |
 | `redacted` | info | `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
 | `terms` | info | `identifiers`, `architecture`, `ignore`: counts loaded from `terms.yaml` |
-| `gateway_error` | error | `reason`; nothing can be sent until it's fixed |
+| `gateway_error` | error | `reason`; nothing can be sent until it's fixed. Logged once per new problem |
+| `gateway_ok` | info | The gateway works again after an error |
 | `started` | info | `workers`, `waiting` |
 | `requeued` | warning | `count`, jobs that were running when the service stopped |
 | `interrupted` | warning | `count`, jobs still running at shutdown |
@@ -121,6 +124,12 @@ Left out on purpose:
   come from Docker's own metrics (cAdvisor), and the garbage collector numbers are noise for a
   service this small.
 - **Per-endpoint HTTP metrics.** Traffic is a few requests a day, and the access log already has them.
+- **Replacements by placeholder type in Prometheus.** Each `redacted` event has them in `types`, for
+  Loki queries such as `| json | types_host > 0`; the dashboard shows totals only.
+- **How many times each term matched.** Counting by term would put the real names in the logs or
+  metrics, which is the leak the gateway exists to stop.
+- **The size of the placeholder map.** It only ever grows, and nothing is done differently because
+  of its size.
 
 ## Developing
 

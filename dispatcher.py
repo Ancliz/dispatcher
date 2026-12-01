@@ -27,6 +27,25 @@ class Dispatcher:
         self.started = jobs.now_iso()
         self.jobs: jobs.Jobs | None = None
         self.gateway: gateway.Gateway | None = None
+        self.gateway_error: str | None = None
+
+    def ready_gateway(self):
+        """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
+        may be sent. A change between working and not is logged once, not on every call."""
+        try:
+            if self.gateway is None:
+                self.gateway = gateway.Gateway(os.path.join(self.args.data, "private"))
+            self.gateway.load()
+        except gateway.GatewayError as err:
+            if str(err) != self.gateway_error:
+                log.error("the redaction gateway can't run, so nothing can be sent to Claude: %s", err,
+                          extra={"event": "gateway_error", "reason": str(err)})
+            self.gateway_error = str(err)
+            raise
+        if self.gateway_error is not None:
+            log.info("the redaction gateway works again", extra={"event": "gateway_ok"})
+            self.gateway_error = None
+        return self.gateway
 
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
@@ -36,6 +55,11 @@ class Dispatcher:
         long they took) is in the logs, for Loki."""
         assert self.jobs is not None
         counts, oldest = self.jobs.snapshot()
+        try:
+            terms = self.ready_gateway().terms
+            ready = 1
+        except gateway.GatewayError:
+            terms, ready = None, 0
         lines = [
             "# HELP dispatcher_info The running version.",
             "# TYPE dispatcher_info gauge",
@@ -48,8 +72,19 @@ class Dispatcher:
             *(f'dispatcher_jobs{{status="{s}"}} {n}' for s, n in counts.items()),
             "# HELP dispatcher_oldest_job_seconds How long the oldest queued job has waited, and the oldest running job has run.",
             "# TYPE dispatcher_oldest_job_seconds gauge",
-            *(f'dispatcher_oldest_job_seconds{{status="{s}"}} {age:.3f}' for s, age in oldest.items())
+            *(f'dispatcher_oldest_job_seconds{{status="{s}"}} {age:.3f}' for s, age in oldest.items()),
+            "# HELP dispatcher_gateway_ready 1 if the redaction gateway can run; at 0 nothing can be sent to Claude.",
+            "# TYPE dispatcher_gateway_ready gauge",
+            f"dispatcher_gateway_ready {ready}"
         ]
+        if terms is not None:
+            lines += [
+                "# HELP dispatcher_terms Entries in terms.yaml, by section.",
+                "# TYPE dispatcher_terms gauge",
+                f'dispatcher_terms{{section="identifiers"}} {sum(len(names) for names in terms.identifiers.values())}',
+                f'dispatcher_terms{{section="architecture"}} {len(terms.architecture)}',
+                f'dispatcher_terms{{section="ignore"}} {len(terms.ignore)}'
+            ]
         return web.Response(text="\n".join(lines) + "\n", content_type="text/plain", charset="utf-8")
 
     async def add_job(self, request):
@@ -95,12 +130,9 @@ class Dispatcher:
         os.makedirs(self.args.data, exist_ok=True)
         log.info("data in %s", self.args.data)
         try:
-            self.gateway = gateway.Gateway(os.path.join(self.args.data, "private"))
-            self.gateway.load()
-        except gateway.GatewayError as err:
-            # Not fatal yet, since nothing is sent to Claude. Workers that send will refuse to run
-            log.error("the redaction gateway can't run, so nothing can be sent to Claude: %s", err,
-                      extra={"event": "gateway_error", "reason": str(err)})
+            self.ready_gateway()
+        except gateway.GatewayError:
+            pass  # logged; the service still runs, and workers that send will refuse to
         kinds = {"echo": jobs.echo(self.args.echo_seconds)}
         self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
         self.jobs.start()

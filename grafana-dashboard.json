@@ -57,7 +57,7 @@
   ],
   "title": "Dispatcher",
   "uid": "dispatcher",
-  "description": "The dispatcher's job queue: what's waiting and running now, and what finished, failed or was rejected",
+  "description": "The dispatcher's job queue and redaction gateway: what's waiting and running, what finished, failed or was rejected, and what was redacted",
   "tags": [
     "home-assistant",
     "claude"
@@ -606,11 +606,379 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Gateway",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_gateway_ready{job=\"$job\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Broken"
+                },
+                "1": {
+                  "text": "OK"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "description": "Whether the redaction gateway can run. When it's broken, nothing can be sent to Claude"
+    },
+    {
+      "type": "stat",
+      "title": "Identifiers listed",
+      "gridPos": {
+        "x": 4,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_terms{job=\"$job\", section=\"identifiers\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Architecture terms listed",
+      "gridPos": {
+        "x": 8,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_terms{job=\"$job\", section=\"architecture\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Texts redacted",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"redacted\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Identifiers replaced",
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"redacted\" | unwrap replaced [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Mentioned architecture",
+      "gridPos": {
+        "x": 20,
+        "y": 8,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"redacted\" | architecture > 0 [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Redaction",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "interval": "1m",
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "replaced",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"redacted\" | unwrap replaced [$__interval]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "new placeholders",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"redacted\" | unwrap new [$__interval]))"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "mentioned architecture",
+          "expr": "sum(count_over_time({$selector} | json | event=\"redacted\" | architecture > 0 [$__interval]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "pointSize": 6,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Identifiers replaced per text sent, placeholders made for names not seen before, and texts that still mention architecture"
+    },
+    {
+      "type": "timeseries",
+      "title": "Term list",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 8
+      },
+      "interval": "1m",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "{{section}}",
+          "expr": "dispatcher_terms{job=\"$job\"}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "pointSize": 6,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Entries in terms.yaml. A sudden drop means the file was emptied or cut short"
+    },
+    {
       "type": "timeseries",
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 8,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -658,7 +1026,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 8,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -701,7 +1069,7 @@
       "title": "Jobs finished",
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -743,7 +1111,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -795,7 +1163,7 @@
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 36,
         "w": 24,
         "h": 8
       },
@@ -806,7 +1174,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
+          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted|gateway_error|gateway_ok\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
         }
       ],
       "options": {
@@ -820,7 +1188,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 44,
         "w": 24,
         "h": 10
       },

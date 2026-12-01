@@ -122,12 +122,15 @@ def read_terms(path: str) -> Terms:
         raise GatewayError(f"{path} doesn't exist; copy terms.example.yaml there and fill it in") from None
     except (OSError, yaml.YAMLError) as err:
         raise GatewayError(f"cannot read {path}: {err}") from None
+    
     data = mapping(loaded, f"{path} must be a mapping with {', '.join(SECTIONS)}")
     unknown = [str(k) for k in data if k not in SECTIONS]
+
     if unknown:
         raise GatewayError(f"{path} has unknown sections: {', '.join(sorted(unknown))}")
     raw = mapping(data.get("identifiers") or {}, "identifiers must map each type (host, person, room...) to a list of names")
     identifiers: dict[str, list[str]] = {}
+
     for kind, names in raw.items():
         if not isinstance(kind, str) or not TYPE_NAME.fullmatch(kind):
             raise GatewayError(f"identifier type {kind!r} must be lowercase letters, digits and _")
@@ -178,8 +181,10 @@ class Gateway:
             mtime = None
         if mtime is not None and mtime == self.loaded:
             return
+        
         terms = read_terms(self.terms_path)
         self.terms = terms
+
         # Longest first, so the longer of two overlapping terms of different types wins ties
         self.regexes = sorted(((kind, term_regex(name)) for kind, names in terms.identifiers.items() for name in names),
                               key=lambda pair: -len(pair[1].pattern))
@@ -199,8 +204,10 @@ class Gateway:
             return
         except (OSError, ValueError) as err:
             raise GatewayError(f"cannot read {self.map_path}: {err}") from None
+        
         data = mapping(loaded, f"{self.map_path} must map placeholders like HOST-1 to names")
         placeholders: dict[str, str] = {}
+
         for key, value in data.items():
             if not isinstance(key, str) or not isinstance(value, str) or not PLACEHOLDER.fullmatch(f"<{key}>"):
                 raise GatewayError(f"{self.map_path} must map placeholders like HOST-1 to names")
@@ -223,6 +230,7 @@ class Gateway:
         for kind, regex in self.regexes:
             for m in regex.finditer(text):
                 yield Match(m.start(), m.end(), kind.upper())
+
         for pattern in PATTERNS:
             for m in pattern.regex.finditer(text):
                 start, end = m.span(pattern.group) if pattern.group else m.span()
@@ -265,20 +273,24 @@ class Gateway:
             parts: list[str] = []
             replaced: dict[str, str] = {}
             last = 0
+
             for m in self.choose(text):
                 original = text[m.start:m.end]
                 p = self.placeholder(m.type, original, new)
                 replaced[p] = self.placeholders[p]
                 parts += [text[last:m.start], p]
                 last = m.end
+
             parts.append(text[last:])
             out = "".join(parts)
+
             if new and save:
                 self.save_map()
             elif new:
                 self.placeholders, self.known = snapshot
             found = [name for name, regex in self.architecture if regex.search(out)]
             result = Redacted(out, replaced, found)
+            
             if save:
                 # Counts only: the names themselves never go in the log
                 counts = result.counts()
