@@ -3,7 +3,13 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.pyright]
-include = ["src/gateway.py", "src/ha.py", "src/claude.py"]
+# Everything is checked normally. The modules where a type bug could leak data, or send something
+# wrong to Claude, are checked strictly
+include = ["src", "tests"]
+strict = ["src/gateway.py", "src/ha.py", "src/claude.py"]
+# Shared unchanged with the other services, so it's left as it is
+ignore = ["src/logsetup.py"]
 extraPaths = ["src"]
-typeCheckingMode = "strict"
+venvPath = "."
+venv = ".venv"
 pythonVersion = "3.13"

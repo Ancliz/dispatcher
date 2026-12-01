@@ -1,5 +1,7 @@
 """Learning names from Home Assistant, against a fake websocket server. All names are made up."""
 
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
 import asyncio, json, os
 
 import pytest

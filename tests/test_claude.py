@@ -1,5 +1,7 @@
 """The Claude worker, against a fake client: nothing here is sent to the API."""
 
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
 import asyncio, json
 from types import SimpleNamespace as NS
 

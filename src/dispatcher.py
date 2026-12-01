@@ -345,7 +345,7 @@ def main():
         p.add_argument("--data", default=data, help="where jobs and private files live")
         return redact(p.parse_args(sys.argv[2:]))
 
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+    p = argparse.ArgumentParser(description=(__doc__ or '').splitlines()[0],
                                 epilog="'dispatcher.py redact TEXT' shows what would be sent; 'dispatcher.py learn' reads names from Home Assistant now")
     p.add_argument("--data", default=data, help="where jobs and private files live")
     p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))

@@ -1,5 +1,7 @@
 """Gateway tests. Every name, address and number here is made up."""
 
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
 import json, os
 
 import pytest

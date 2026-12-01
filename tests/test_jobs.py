@@ -1,3 +1,5 @@
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
 import asyncio, sqlite3, time
 
 import pytest

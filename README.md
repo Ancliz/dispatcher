@@ -242,7 +242,7 @@ Left out on purpose:
 conda env create -p .venv -f environment.yml
 .venv/bin/python src/dispatcher.py --data ./data
 .venv/bin/python -m pytest
-.venv/bin/pyright  # strict type checks for src/gateway.py
+.venv/bin/pyright  # type checks: strict for gateway, ha and claude; logsetup.py is skipped
 ```
 
 `logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer and chatterbox-stream-shim.

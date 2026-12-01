@@ -6,7 +6,7 @@ mentioning the home's architecture) waits as 'held' until it's approved or cance
 """
 
 import asyncio, logging, sqlite3, time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -29,7 +29,7 @@ class Kind:
     Outcome; raising fails the job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
     when the job is added and again just before it runs, unless it was approved. Raising from it
     refuses the job when it's added and fails it when it's about to run."""
-    run: Callable[[str], Awaitable[str | Outcome]]
+    run: Callable[[str], Coroutine[Any, Any, str | Outcome]]
     check: Callable[[str], list[str]] | None = None
 
 
