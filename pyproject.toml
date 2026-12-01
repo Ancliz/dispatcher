@@ -3,7 +3,7 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.pyright]
-include = ["src/gateway.py", "src/ha.py"]
+include = ["src/gateway.py", "src/ha.py", "src/claude.py"]
 extraPaths = ["src"]
 typeCheckingMode = "strict"
 pythonVersion = "3.13"

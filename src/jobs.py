@@ -17,13 +17,24 @@ STATUSES = ("queued", "held", "running", "done", "failed", "cancelled")
 
 
 @dataclass(frozen=True)
+class Outcome:
+    """What a kind can return instead of plain text: the full result, and a short line to speak."""
+    result: str
+    say: str | None = None
+
+
+@dataclass(frozen=True)
 class Kind:
-    """What a kind of job does. `run` takes the request text and returns the result; raising fails the
-    job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
+    """What a kind of job does. `run` takes the request text and returns the result, as text or an
+    Outcome; raising fails the job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
     when the job is added and again just before it runs, unless it was approved. Raising from it
     refuses the job when it's added and fails it when it's about to run."""
-    run: Callable[[str], Awaitable[str]]
+    run: Callable[[str], Awaitable[str | Outcome]]
     check: Callable[[str], list[str]] | None = None
+
+
+class JobError(Exception):
+    """An expected way for a job to fail, such as an unreachable service. Logged without a traceback."""
 
 
 class NotFound(LookupError):
@@ -46,13 +57,14 @@ CREATE TABLE IF NOT EXISTS jobs (
     started TEXT,
     finished TEXT,
     reason TEXT,
-    approved TEXT
+    approved TEXT,
+    say TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id)
 """
 
 # Columns added after the first release, for databases made before them
-ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT"}
+ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT"}
 
 
 def now_iso() -> str:
@@ -76,7 +88,7 @@ class Jobs:
                 self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
         self.queue: asyncio.Queue[int] = asyncio.Queue()
         self.workers: list[asyncio.Task[None]] = []
-        self.running: dict[int, asyncio.Task[str]] = {}  # job id -> the kind's task, so it can be cancelled
+        self.running: dict[int, asyncio.Task[str | Outcome]] = {}  # job id -> the kind's task, so it can be cancelled
         self.cancelling: set[int] = set()
 
     def get(self, job_id: int) -> dict[str, Any] | None:
@@ -257,6 +269,12 @@ class Jobs:
             log.info("cancelled job %d (%s) after %.1f s running", job_id, job["kind"], seconds,
                      extra={"event": "cancelled", "seconds": seconds, "was": "running", **extra})
             return
+        except JobError as err:
+            seconds = round(time.monotonic() - began, 3)
+            self.finish(job_id, "failed", error=str(err))
+            log.error("job %d failed after %.1f s: %s", job_id, seconds, err,
+                      extra={"event": "failed", "seconds": seconds, **extra})
+            return
         except Exception as err:
             seconds = round(time.monotonic() - began, 3)
             self.finish(job_id, "failed", error=f"{type(err).__name__}: {err}")
@@ -267,12 +285,14 @@ class Jobs:
             self.running.pop(job_id, None)
             self.cancelling.discard(job_id)
         seconds = round(time.monotonic() - began, 3)
-        self.finish(job_id, "done", result=result)
+        outcome = result if isinstance(result, Outcome) else Outcome(result)
+        self.finish(job_id, "done", result=outcome.result, say=outcome.say)
         log.info("job %d done in %.1f s", job_id, seconds, extra={"event": "done", "seconds": seconds, **extra})
 
-    def finish(self, job_id: int, status: str, result: str | None = None, error: str | None = None) -> None:
-        self.db.execute("UPDATE jobs SET status = ?, result = ?, error = ?, finished = ? WHERE id = ?",
-                        (status, result, error, now_iso(), job_id))
+    def finish(self, job_id: int, status: str, result: str | None = None, error: str | None = None,
+               say: str | None = None) -> None:
+        self.db.execute("UPDATE jobs SET status = ?, result = ?, say = ?, error = ?, finished = ? WHERE id = ?",
+                        (status, result, say, error, now_iso(), job_id))
 
 
 def echo(seconds: float) -> Kind:

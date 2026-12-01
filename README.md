@@ -5,8 +5,8 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.5. So far it queues jobs, redacts text, learns your home's names from Home Assistant
-and holds jobs that mention your architecture; nothing is sent to Claude yet.
+Version 0.0.6. It queues questions, redacts them, holds those that mention your architecture, asks
+Claude and keeps the answer with a short line to speak. Announcing answers comes next.
 
 ## Setting up
 
@@ -43,9 +43,32 @@ A job's status is `queued`, `held`, `running`, `done`, `failed` or `cancelled`. 
 `error` says why.
 
 Kinds:
+- `quick` asks a fast model (`claude-haiku-5-5` at low effort, by default).
+- `think` asks a bigger one (`claude-opus-5-5` at high effort, by default), for planning and harder
+  questions.
 - `echo` waits `DISPATCH_ECHO_SECONDS`, then returns its request. It's for testing the queue.
 - `redact` returns exactly what would be sent to Claude, with its placeholders saved. It goes through
-  the same hold as the Claude kinds will, so it's for testing those.
+  the same hold as `quick` and `think`, so it's for testing those.
+
+### Asking Claude
+
+`quick` and `think` redact the request, send it, and put the real names back into the answer. A
+finished job's `say` is a line of at most two sentences, for speaking; `result` is the full answer in
+Markdown.
+
+```sh
+curl -X POST localhost:11437/jobs -d '{"kind": "quick", "request": "why does my NAS fan spin up at night?"}'
+curl 'localhost:11437/jobs/latest?status=done'  # say and result
+```
+
+- Claude may search the web, `DISPATCH_SEARCH_USES` times per answer. Its queries can only contain
+  what it was sent, which has no real names, and it's told to search for general information only.
+- If Claude declines a `think` question, Anthropic's servers retry it on another model
+  (`DISPATCH_THINK_FALLBACKS`). A declined `quick` question fails, with the reason in `error`.
+- The system prompt never changes, and is marked for caching. It's shorter than the least the API
+  will cache, so it starts being cached when step 10 adds the project notes after it.
+- `DISPATCH_MODE=capture` saves each request to `data/captures/` instead of sending it, and answers
+  "Captured; nothing was sent." It needs no API key.
 
 ### Held jobs
 
@@ -156,6 +179,11 @@ prometheus.scrape "dispatcher" {
 | `done` | info | `job`, `kind`, `seconds` |
 | `failed` | error | `job`, `kind`, `seconds`; the traceback |
 | `rejected` | info | `reason` |
+| `request` | info | `kind`, `model`; the whole redacted request in `msg`, as the audit of what was sent |
+| `reply` | info | `kind`, `model`, `seconds`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `searches`, `stop_reason`; never the answer |
+| `refused` | warning | Claude declined: `category`, and the `reply` fields |
+| `cut_short` | warning | The answer reached its token limit; the `reply` fields |
+| `captured` | info | `kind`; capture mode saved a request instead of sending it |
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |
 | `approved` | warning | `job`, `kind`; the terms are in `msg` |
 | `cancelled` | info | `job`, `kind`, `was` (queued, held or running), `seconds` if it was running |

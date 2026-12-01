@@ -8,9 +8,9 @@ import argparse, asyncio, json, logging, os, sys, time
 
 from aiohttp import web
 
-import gateway, ha, jobs, logsetup
+import claude, gateway, ha, jobs, logsetup
 
-VERSION = "0.0.5"
+VERSION = "0.0.6"
 
 log = logging.getLogger("dispatcher")
 
@@ -29,6 +29,7 @@ class Dispatcher:
         self.gateway: gateway.Gateway | None = None
         self.gateway_error: str | None = None
         self.learner: asyncio.Task[None] | None = None
+        self.claude: claude.Claude | None = None
         self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
 
     def ready_gateway(self):
@@ -61,6 +62,20 @@ class Dispatcher:
     async def redacted(self, text):
         """The test 'redact' kind: returns exactly what would be sent, with placeholders saved."""
         return self.ready_gateway().redact(text).text
+
+    def asking(self, route):
+        """A kind that asks Claude: redacts the request, sends it, and restores the answer."""
+        async def run(text):
+            try:
+                gw = self.ready_gateway()
+                # Saves any new placeholders first, so the answer can be restored
+                out = gw.redact(text)
+                assert self.claude is not None
+                answer = await self.claude.ask(route, out.text)
+            except (gateway.GatewayError, claude.ClaudeError) as err:
+                raise jobs.JobError(str(err)) from None
+            return jobs.Outcome(gw.restore(answer.text), gw.restore(answer.say))
+        return self.sending(run)
 
     async def learn(self):
         """Read the home's names from Home Assistant and add them to learned.json."""
@@ -225,7 +240,19 @@ class Dispatcher:
             self.ready_gateway()
         except gateway.GatewayError:
             pass  # logged; the service still runs, and workers that send will refuse to
-        kinds = {"echo": jobs.echo(self.args.echo_seconds), "redact": self.sending(self.redacted)}
+        args = self.args
+        self.claude = claude.Claude(args.mode, os.path.join(args.data, "captures"))
+        routes = [claude.Route("quick", args.quick_model, args.quick_effort, 16000, args.search_uses, False),
+                  claude.Route("think", args.think_model, args.think_effort, 64000, args.search_uses, args.fallbacks)]
+        if args.mode == "capture":
+            log.warning("capture mode: Claude requests are saved to data/captures, not sent")
+        elif not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+            log.warning("ANTHROPIC_API_KEY isn't set, so quick and think jobs will fail")
+        for route in routes:
+            log.info("%s: %s at %s effort, %s", route.name, route.model, route.effort,
+                     f"up to {route.search_uses} web search(es)" if route.search_uses > 0 else "no web search")
+        kinds = {"echo": jobs.echo(args.echo_seconds), "redact": self.sending(self.redacted),
+                 **{route.name: self.asking(route) for route in routes}}
         self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
         self.jobs.start()
         if not (self.args.ha_url and self.args.ha_token):
@@ -241,6 +268,8 @@ class Dispatcher:
             await asyncio.gather(self.learner, return_exceptions=True)
         if self.jobs:
             await self.jobs.stop()
+        if self.claude:
+            await self.claude.close()
 
 
 def redact(args):
@@ -320,6 +349,18 @@ def main():
                    help="how long the test 'echo' kind waits")
     p.add_argument("--learn-hours", type=float, default=float(env("DISPATCH_LEARN_HOURS", "6")),
                    help="hours between reading names from Home Assistant, 0 for never")
+    p.add_argument("--mode", choices=("forward", "capture"), default=env("DISPATCH_MODE", "forward"),
+                   help="capture saves what would be sent to Claude, without sending it")
+    efforts = ("low", "medium", "high", "xhigh", "max")
+    p.add_argument("--quick-model", default=env("DISPATCH_QUICK_MODEL", "claude-haiku-5-5"))
+    p.add_argument("--quick-effort", choices=efforts, default=env("DISPATCH_QUICK_EFFORT", "low"))
+    p.add_argument("--think-model", default=env("DISPATCH_THINK_MODEL", "claude-opus-5-5"))
+    p.add_argument("--think-effort", choices=efforts, default=env("DISPATCH_THINK_EFFORT", "high"))
+    p.add_argument("--search-uses", type=int, default=int(env("DISPATCH_SEARCH_USES", "3")),
+                   help="web searches per answer, 0 for none")
+    p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
+                   default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
+                   help="don't let a declined 'think' request be answered by another model")
     args = p.parse_args()
     args.ha_url, args.ha_token = ha_url, ha_token
 
