@@ -62,6 +62,21 @@ class Jobs:
             row = self.db.execute("SELECT * FROM jobs WHERE status = ? ORDER BY id DESC LIMIT 1", [status]).fetchone()
         return dict(row) if row else None
 
+    def snapshot(self) -> tuple[dict[str, int], dict[str, float]]:
+        """For metrics: how many jobs have each status, and how long the oldest queued job has waited
+        and the oldest running job has run, in seconds."""
+        counts: dict[str, int] = dict.fromkeys(STATUSES, 0)
+        for status, count in self.db.execute("SELECT status, count(*) FROM jobs GROUP BY status"):
+            counts[status] = count
+        # Compared as times, not strings, so a daylight-saving change in the offsets can't confuse them
+        now = datetime.now().astimezone()
+        age = lambda rows: max(((now - datetime.fromisoformat(r[0])).total_seconds() for r in rows), default=0.0)
+        oldest = {
+            "queued": age(self.db.execute("SELECT created FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1")),
+            "running": age(self.db.execute("SELECT started FROM jobs WHERE status = 'running'"))
+        }
+        return counts, oldest
+
     def add(self, kind: str, request: str, thread: int | None = None) -> int:
         """Save a job and queue it. A job without a thread starts its own, named by its id."""
         if kind not in self.kinds:
@@ -125,7 +140,9 @@ class Jobs:
         job = self.get(job_id)
         assert job is not None
         extra = {"job": job_id, "kind": job["kind"]}
-        log.info("running job %d (%s)", job_id, job["kind"], extra={"event": "running", **extra})
+        waited = round((datetime.fromisoformat(job["started"]) - datetime.fromisoformat(job["created"])).total_seconds(), 3)
+        log.info("running job %d (%s) after %.1f s queued", job_id, job["kind"], waited,
+                 extra={"event": "running", "waited": waited, **extra})
         began = time.monotonic()
         try:
             result = await self.kinds[job["kind"]](job["request"])

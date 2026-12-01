@@ -117,3 +117,21 @@ def test_latest_and_unknown_kind(tmp_path):
     done_id, newest, latest, latest_done = asyncio.run(main())
     assert latest["id"] == newest
     assert latest_done["id"] == done_id
+
+def test_snapshot(tmp_path):
+    async def main():
+        store = jobs.Jobs(str(tmp_path / "jobs.db"), {"echo": jobs.echo(10), "fail": fail}, concurrency=1)
+        empty = store.snapshot()
+        store.start()
+        running = store.add("echo", "slow")
+        store.add("echo", "waits")
+        await wait_for(store, running, "running")
+        await asyncio.sleep(0.2)
+        busy = store.snapshot()
+        await store.stop()
+        return empty, busy
+
+    empty, [counts, oldest] = asyncio.run(main())
+    assert empty == (dict.fromkeys(jobs.STATUSES, 0), {"queued": 0.0, "running": 0.0})
+    assert counts == {"queued": 1, "held": 0, "running": 1, "done": 0, "failed": 0}
+    assert 0.2 <= oldest["queued"] < 2 and 0.2 <= oldest["running"] < 2

@@ -30,6 +30,27 @@ class Dispatcher:
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
 
+    async def metrics(self, request):
+        """The queue's current state for Prometheus. What happened over time (jobs done, failed, how
+        long they took) is in the logs, for Loki."""
+        assert self.jobs is not None
+        counts, oldest = self.jobs.snapshot()
+        lines = [
+            "# HELP dispatcher_info The running version.",
+            "# TYPE dispatcher_info gauge",
+            f'dispatcher_info{{version="{VERSION}"}} 1',
+            "# HELP dispatcher_workers Jobs that can run at once (DISPATCH_CONCURRENCY).",
+            "# TYPE dispatcher_workers gauge",
+            f"dispatcher_workers {self.args.concurrency}",
+            "# HELP dispatcher_jobs Jobs in the database, by status.",
+            "# TYPE dispatcher_jobs gauge",
+            *(f'dispatcher_jobs{{status="{s}"}} {n}' for s, n in counts.items()),
+            "# HELP dispatcher_oldest_job_seconds How long the oldest queued job has waited, and the oldest running job has run.",
+            "# TYPE dispatcher_oldest_job_seconds gauge",
+            *(f'dispatcher_oldest_job_seconds{{status="{s}"}} {age:.3f}' for s, age in oldest.items())
+        ]
+        return web.Response(text="\n".join(lines) + "\n", content_type="text/plain", charset="utf-8")
+
     async def add_job(self, request):
         """Queue a job and answer at once with its id; the result is fetched later."""
         try:
@@ -101,6 +122,7 @@ def main():
     dispatcher = Dispatcher(args)
     app = web.Application()
     app.router.add_get("/health", dispatcher.health)
+    app.router.add_get("/metrics", dispatcher.metrics)
     app.router.add_post("/jobs", dispatcher.add_job)
     app.router.add_get("/jobs/latest", dispatcher.latest_job)
     app.router.add_get(r"/jobs/{id:\d+}", dispatcher.get_job)
