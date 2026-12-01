@@ -119,7 +119,7 @@ def read_terms(path: str) -> Terms:
         with open(path, encoding="utf-8") as f:
             loaded: object = yaml.safe_load(f) or {}
     except FileNotFoundError:
-        raise GatewayError(f"{path} doesn't exist; copy terms.example.yaml there and fill it in") from None
+        raise GatewayError(f"{path} doesn't exist; copy config/terms.example.yaml there and fill it in") from None
     except (OSError, yaml.YAMLError) as err:
         raise GatewayError(f"cannot read {path}: {err}") from None
     

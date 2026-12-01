@@ -4,9 +4,9 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DISPATCH_DATA=/data LOG_DIR=/da
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY *.py ./
+COPY src/ src/
 
 # compose.yaml runs it as your own user, so files in ./data stay yours
 USER 1000:1000
 EXPOSE 11437
-CMD ["python", "dispatcher.py"]
+CMD ["python", "src/dispatcher.py"]

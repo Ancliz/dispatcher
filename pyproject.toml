@@ -1,0 +1,9 @@
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.pyright]
+include = ["src/gateway.py"]
+extraPaths = ["src"]
+typeCheckingMode = "strict"
+pythonVersion = "3.13"

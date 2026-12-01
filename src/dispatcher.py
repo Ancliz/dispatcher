@@ -162,8 +162,9 @@ def redact(args):
 
 def main():
     env = os.environ.get
-    here = os.path.dirname(os.path.abspath(__file__))
-    data = env("DISPATCH_DATA", os.path.join(here, "data"))
+    # The project folder, above src/: data/ and a local logging.json live there
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    data = env("DISPATCH_DATA", os.path.join(root, "data"))
 
     if sys.argv[1:2] == ["redact"]:
         p = argparse.ArgumentParser(prog="dispatcher.py redact", description=redact.__doc__)
@@ -180,7 +181,7 @@ def main():
                    help="how long the test 'echo' kind waits")
     args = p.parse_args()
 
-    logsetup.setup("dispatcher", here)
+    logsetup.setup("dispatcher", root)
     if args.concurrency < 1:
         sys.exit("DISPATCH_CONCURRENCY must be at least 1")
 

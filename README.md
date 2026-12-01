@@ -12,7 +12,7 @@ to Claude yet.
 
 ```sh
 cp .env.example .env
-mkdir -p data/private && cp terms.example.yaml data/private/terms.yaml  # then fill in your own
+mkdir -p data/private && cp config/terms.example.yaml data/private/terms.yaml  # then fill in your own
 docker compose up -d --build
 curl http://localhost:11437/health
 curl http://localhost:11437/metrics
@@ -57,8 +57,8 @@ It fails closed: if the term list is missing or malformed, or the map can't be s
 sent. To see exactly what would go out, without sending or saving anything:
 
 ```sh
-.venv/bin/python dispatcher.py redact "Ask Robin why render box can't reach fileserver.lan"
-docker compose exec dispatcher python dispatcher.py redact "..."  # in the container
+.venv/bin/python src/dispatcher.py redact "Ask Robin why render box can't reach fileserver.lan"
+docker compose exec dispatcher python src/dispatcher.py redact "..."  # in the container
 ```
 
 It errs towards replacing too much: version numbers that look like private addresses, or code like
@@ -74,7 +74,7 @@ What happens is logged, and what's true right now is a metric:
   Jobs finishing, failing and being rejected, and how long they took, are counted from these.
 - **Prometheus** gets the queue's current state from `GET /metrics`, which Alloy scrapes.
 
-[grafana-dashboard.json](grafana-dashboard.json) is a dashboard that uses both (Dashboards → New →
+[grafana/dashboard.json](grafana/dashboard.json) is a dashboard that uses both (Dashboards → New →
 Import). Its `job` box must match the scrape's `job_name`.
 
 To scrape `/metrics`, add this to Alloy's config. Use the name of your own `prometheus.remote_write`
@@ -133,11 +133,19 @@ Left out on purpose:
 
 ## Developing
 
+| Folder | What's in it |
+| --- | --- |
+| `src/` | The service: `dispatcher.py` (HTTP and the command line), `jobs.py`, `gateway.py`, `logsetup.py` |
+| `tests/` | pytest tests, with made-up data only |
+| `config/` | Log configs and the example term list |
+| `grafana/` | The dashboard |
+| `data/` | Jobs, private files and logs; never committed |
+
 ```sh
 conda env create -p .venv -f environment.yml
-.venv/bin/python dispatcher.py --data ./data
+.venv/bin/python src/dispatcher.py --data ./data
 .venv/bin/python -m pytest
-.venv/bin/pyright  # strict type checks for gateway.py
+.venv/bin/pyright  # strict type checks for src/gateway.py
 ```
 
 `logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer and chatterbox-stream-shim.
