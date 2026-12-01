@@ -146,7 +146,8 @@ prometheus.scrape "dispatcher" {
 | `dispatcher_workers` | Jobs that can run at once |
 | `dispatcher_info{version}` | Always 1; shows the running version |
 | `dispatcher_gateway_ready` | 1 if the redaction gateway can run. At 0 nothing can be sent to Claude; worth an alert |
-| `dispatcher_terms{section}` | Entries in `terms.yaml`: `identifiers`, `architecture` and `ignore`. Missing while the gateway is broken |
+| `dispatcher_terms{section}` | Entries in the term list: `identifiers`, `architecture` and `ignore`, plus `learned`, the identifiers from Home Assistant not already in `terms.yaml`. Missing while the gateway is broken |
+| `dispatcher_learned_timestamp_seconds` | When names were last learned from Home Assistant. Missing until the first success. If `time() - this` passes `DISPATCH_LEARN_HOURS`, learning keeps failing; worth an alert |
 
 | `event` | Level | Fields |
 | --- | --- | --- |
@@ -189,6 +190,10 @@ Left out on purpose:
 - **How long held jobs wait before they're approved, and how many terms hold each job.** These
   describe your habits rather than the service's health. The `held` and `approved` events have the
   times if you ever want them.
+- **Learned names by type in Prometheus.** Each `learned` event has them in `types`; the total is
+  enough to notice a sudden change.
+- **How long reading from Home Assistant takes.** It runs every few hours in the background, so its
+  speed doesn't matter.
 
 ## Developing
 

@@ -4,7 +4,7 @@ The local assistant stays quick and private; this service takes the slow work of
 is queued, stripped of anything that identifies the home, sent to a worker, and announced when done.
 """
 
-import argparse, asyncio, json, logging, os, sys
+import argparse, asyncio, json, logging, os, sys, time
 
 from aiohttp import web
 
@@ -29,6 +29,7 @@ class Dispatcher:
         self.gateway: gateway.Gateway | None = None
         self.gateway_error: str | None = None
         self.learner: asyncio.Task[None] | None = None
+        self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
 
     def ready_gateway(self):
         """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
@@ -74,6 +75,7 @@ class Dispatcher:
         names = ha.union(old, found)
         if added or not os.path.exists(path):
             ha.save_learned(path, names)
+        self.last_learned = time.time()
         counts = {kind: len(values) for kind, values in names.items()}
         # Counts only: the names themselves never go in the log
         log.info("learned %d name(s) from Home Assistant, %d new; %d no longer there but kept",
@@ -127,11 +129,18 @@ class Dispatcher:
         ]
         if terms is not None:
             lines += [
-                "# HELP dispatcher_terms Entries in terms.yaml, by section.",
+                "# HELP dispatcher_terms Entries in the term list, by section; 'learned' counts identifiers from Home Assistant.",
                 "# TYPE dispatcher_terms gauge",
                 f'dispatcher_terms{{section="identifiers"}} {sum(len(names) for names in terms.identifiers.values())}',
                 f'dispatcher_terms{{section="architecture"}} {len(terms.architecture)}',
-                f'dispatcher_terms{{section="ignore"}} {len(terms.ignore)}'
+                f'dispatcher_terms{{section="ignore"}} {len(terms.ignore)}',
+                f'dispatcher_terms{{section="learned"}} {terms.learned}'
+            ]
+        if self.last_learned is not None:
+            lines += [
+                "# HELP dispatcher_learned_timestamp_seconds When names were last learned from Home Assistant (Unix time).",
+                "# TYPE dispatcher_learned_timestamp_seconds gauge",
+                f"dispatcher_learned_timestamp_seconds {self.last_learned:.0f}"
             ]
         return web.Response(text="\n".join(lines) + "\n", content_type="text/plain", charset="utf-8")
 

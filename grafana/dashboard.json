@@ -1045,11 +1045,152 @@
       "description": "How long the oldest held job has waited for approval. Approve or cancel it"
     },
     {
+      "type": "stat",
+      "title": "Names learned from Home Assistant",
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_terms{job=\"$job\", section=\"learned\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Identifiers from Home Assistant that aren't already in terms.yaml"
+    },
+    {
+      "type": "stat",
+      "title": "Since names were learned",
+      "gridPos": {
+        "x": 8,
+        "y": 16,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "time() - dispatcher_learned_timestamp_seconds{job=\"$job\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "Never",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 25200
+              },
+              {
+                "color": "red",
+                "value": 86400
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "description": "Should stay under DISPATCH_LEARN_HOURS. Higher means learning keeps failing: check HA_URL and HA_TOKEN"
+    },
+    {
+      "type": "stat",
+      "title": "Learning failures",
+      "gridPos": {
+        "x": 16,
+        "y": 16,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"learn_failed\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
       "type": "timeseries",
       "title": "Redaction",
       "gridPos": {
         "x": 0,
-        "y": 16,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -1102,7 +1243,7 @@
       "title": "Term list",
       "gridPos": {
         "x": 12,
-        "y": 16,
+        "y": 20,
         "w": 12,
         "h": 8
       },
@@ -1145,7 +1286,7 @@
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -1193,7 +1334,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 24,
+        "y": 28,
         "w": 12,
         "h": 8
       },
@@ -1236,7 +1377,7 @@
       "title": "Job events",
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -1278,7 +1419,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -1330,7 +1471,7 @@
       "title": "Held and approved (audit)",
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 44,
         "w": 24,
         "h": 8
       },
@@ -1356,7 +1497,7 @@
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 52,
         "w": 24,
         "h": 8
       },
@@ -1367,7 +1508,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted|gateway_error|gateway_ok\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
+          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted|gateway_error|gateway_ok|learn_failed|learn_reset\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
         }
       ],
       "options": {
@@ -1381,7 +1522,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 60,
         "w": 24,
         "h": 10
       },
