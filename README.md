@@ -5,8 +5,8 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.4. So far it queues jobs, redacts text and holds jobs that mention your architecture;
-nothing is sent to Claude yet.
+Version 0.0.5. So far it queues jobs, redacts text, learns your home's names from Home Assistant
+and holds jobs that mention your architecture; nothing is sent to Claude yet.
 
 ## Setting up
 
@@ -83,6 +83,34 @@ sent. To see exactly what would go out, without sending or saving anything:
 docker compose exec dispatcher python src/dispatcher.py redact "..."  # in the container
 ```
 
+### Names from Home Assistant
+
+With `HA_URL` and `HA_TOKEN` set, the dispatcher reads the home's names from Home Assistant on start
+and every `DISPATCH_LEARN_HOURS`, and keeps them in `data/private/learned.json`. `terms.yaml` is
+never changed; the gateway uses both, and `ignore` applies to learned names too.
+
+| Type | From |
+| --- | --- |
+| `room`, `floor` | Area and floor names and aliases |
+| `device` | Device names, yours first |
+| `entity` | Entity friendly names, names you set, aliases and entity ids (`light.robin_lamp`) |
+| `person` | People |
+| `place` | Zones and the home's name |
+
+Names shorter than 3 characters, or only digits, are skipped. Learned names are never dropped, even
+if Home Assistant stops reporting them: it can report less than it has while it starts up, and a
+dropped name would leak. If reading fails, the names already learned are kept, and it tries again
+in 5 minutes.
+
+```sh
+.venv/bin/python src/dispatcher.py learn --dry-run  # show what would be learned
+.venv/bin/python src/dispatcher.py learn            # learn now
+.venv/bin/python src/dispatcher.py learn --forget   # start afresh, dropping names that are gone
+```
+
+`learn` lists one-word names, since some ("Kitchen", "Lamp") may be too generic to replace; add
+those to `ignore`.
+
 It errs towards replacing too much: version numbers that look like private addresses, or code like
 `a::b` that looks like an IPv6 address, are replaced too. It can't catch a name that isn't in the
 term list and doesn't match a pattern, such as a public address, a street name or a nickname. Add
@@ -131,7 +159,10 @@ prometheus.scrape "dispatcher" {
 | `approved` | warning | `job`, `kind`; the terms are in `msg` |
 | `cancelled` | info | `job`, `kind`, `was` (queued, held or running), `seconds` if it was running |
 | `redacted` | info | `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
-| `terms` | info | `identifiers`, `architecture`, `ignore`: counts loaded from `terms.yaml` |
+| `terms` | info | `identifiers` (with `learned`, those from Home Assistant), `architecture`, `ignore`: counts loaded |
+| `learned` | info | `names`, `new`, `missing` (no longer in Home Assistant, kept), `types` (counts by type); never the names |
+| `learn_failed` | warning, error | `reason`; tried again in 5 minutes |
+| `learn_reset` | warning | `learned.json` couldn't be read, so it was started afresh |
 | `gateway_error` | error | `reason`; nothing can be sent until it's fixed. Logged once per new problem |
 | `gateway_ok` | info | The gateway works again after an error |
 | `started` | info | `workers`, `waiting` |

@@ -92,6 +92,7 @@ class Terms:
     identifiers: dict[str, list[str]] = field(default_factory=lambda: {})
     architecture: list[str] = field(default_factory=lambda: [])
     ignore: frozenset[str] = frozenset()
+    learned: int = 0  # how many of the identifiers came from Home Assistant
 
 
 def term_regex(term: str) -> re.Pattern[str]:
@@ -139,6 +140,39 @@ def read_terms(path: str) -> Terms:
                  frozenset(same(t) for t in strings(data.get("ignore"), "ignore")))
 
 
+def read_learned(path: str) -> dict[str, list[str]]:
+    """The names learned from Home Assistant (see ha.py), or none if nothing was learned yet."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            loaded: object = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as err:
+        raise GatewayError(f"cannot read {path}: {err}") from None
+    data = mapping(loaded, f"{path} must be a mapping with 'identifiers'")
+    raw = mapping(data.get("identifiers"), f"{path} must have an 'identifiers' mapping")
+    learned: dict[str, list[str]] = {}
+    for kind, names in raw.items():
+        if not isinstance(kind, str) or not TYPE_NAME.fullmatch(kind):
+            raise GatewayError(f"{path}: identifier type {kind!r} must be lowercase letters, digits and _")
+        learned[kind] = strings(names, f"{path}: identifiers.{kind}")
+    return learned
+
+
+def merge(terms: Terms, learned: dict[str, list[str]]) -> Terms:
+    """Add learned names to the term list's identifiers, skipping names it already has."""
+    identifiers = {kind: list(names) for kind, names in terms.identifiers.items()}
+    have = {same(name) for names in identifiers.values() for name in names}
+    added = 0
+    for kind, names in learned.items():
+        for name in names:
+            if same(name) not in have:
+                have.add(same(name))
+                identifiers.setdefault(kind, []).append(name)
+                added += 1
+    return Terms(identifiers, terms.architecture, terms.ignore, added)
+
+
 @dataclass(frozen=True)
 class Redacted:
     """The result of redaction. Only `text` may leave the machine; the rest is for local use."""
@@ -159,13 +193,15 @@ class Match:
 
 
 class Gateway:
-    """Reads the term list from `directory`/terms.yaml whenever it changes, and keeps the placeholder
-    map in `directory`/placeholders.json. Both hold real names, so they never leave the machine."""
+    """Reads the term list from `directory`/terms.yaml, and names learned from Home Assistant from
+    `directory`/learned.json, whenever either changes. Keeps the placeholder map in
+    `directory`/placeholders.json. All three hold real names, so they never leave the machine."""
 
     def __init__(self, directory: str):
         self.terms_path = os.path.join(directory, "terms.yaml")
+        self.learned_path = os.path.join(directory, "learned.json")
         self.map_path = os.path.join(directory, "placeholders.json")
-        self.loaded: float | None = None
+        self.loaded: tuple[float | None, float | None] | None = None
         self.terms = Terms()
         self.regexes: list[tuple[str, re.Pattern[str]]] = []
         self.architecture: list[tuple[str, re.Pattern[str]]] = []
@@ -174,27 +210,30 @@ class Gateway:
         self.load_map()
 
     def load(self) -> None:
-        """Read terms.yaml again if it changed. Raises GatewayError if it can't be read."""
-        try:
-            mtime = os.stat(self.terms_path).st_mtime
-        except OSError:
-            mtime = None
-        if mtime is not None and mtime == self.loaded:
+        """Read terms.yaml and learned.json again if either changed. Raises GatewayError if terms.yaml
+        is missing, or either can't be read."""
+        def mtime(path: str) -> float | None:
+            try:
+                return os.stat(path).st_mtime
+            except OSError:
+                return None
+        stamps = mtime(self.terms_path), mtime(self.learned_path)
+        if stamps[0] is not None and stamps == self.loaded:
             return
-        
-        terms = read_terms(self.terms_path)
+
+        terms = merge(read_terms(self.terms_path), read_learned(self.learned_path))
         self.terms = terms
 
         # Longest first, so the longer of two overlapping terms of different types wins ties
         self.regexes = sorted(((kind, term_regex(name)) for kind, names in terms.identifiers.items() for name in names),
                               key=lambda pair: -len(pair[1].pattern))
         self.architecture = [(name, term_regex(name)) for name in terms.architecture]
-        self.loaded = mtime
+        self.loaded = stamps
         count = sum(len(names) for names in terms.identifiers.values())
-        log.info("loaded %d identifier(s), %d architecture term(s) and %d ignored word(s)", count,
-                 len(terms.architecture), len(terms.ignore),
-                 extra={"event": "terms", "identifiers": count, "architecture": len(terms.architecture),
-                        "ignore": len(terms.ignore)})
+        log.info("loaded %d identifier(s) (%d learned from Home Assistant), %d architecture term(s) and %d ignored word(s)",
+                 count, terms.learned, len(terms.architecture), len(terms.ignore),
+                 extra={"event": "terms", "identifiers": count, "learned": terms.learned,
+                        "architecture": len(terms.architecture), "ignore": len(terms.ignore)})
 
     def load_map(self) -> None:
         try:

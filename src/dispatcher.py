@@ -4,13 +4,13 @@ The local assistant stays quick and private; this service takes the slow work of
 is queued, stripped of anything that identifies the home, sent to a worker, and announced when done.
 """
 
-import argparse, json, logging, os, sys
+import argparse, asyncio, json, logging, os, sys
 
 from aiohttp import web
 
-import gateway, jobs, logsetup
+import gateway, ha, jobs, logsetup
 
-VERSION = "0.0.4"
+VERSION = "0.0.5"
 
 log = logging.getLogger("dispatcher")
 
@@ -28,6 +28,7 @@ class Dispatcher:
         self.jobs: jobs.Jobs | None = None
         self.gateway: gateway.Gateway | None = None
         self.gateway_error: str | None = None
+        self.learner: asyncio.Task[None] | None = None
 
     def ready_gateway(self):
         """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
@@ -59,6 +60,40 @@ class Dispatcher:
     async def redacted(self, text):
         """The test 'redact' kind: returns exactly what would be sent, with placeholders saved."""
         return self.ready_gateway().redact(text).text
+
+    async def learn(self):
+        """Read the home's names from Home Assistant and add them to learned.json."""
+        path = os.path.join(self.args.data, "private", "learned.json")
+        found = ha.names(await ha.fetch(self.args.ha_url, self.args.ha_token))
+        try:
+            old = gateway.read_learned(path)
+        except gateway.GatewayError as err:
+            log.warning("starting learned.json afresh: %s", err, extra={"event": "learn_reset"})
+            old = {}
+        added, missing = ha.changes(old, found)
+        names = ha.union(old, found)
+        if added or not os.path.exists(path):
+            ha.save_learned(path, names)
+        counts = {kind: len(values) for kind, values in names.items()}
+        # Counts only: the names themselves never go in the log
+        log.info("learned %d name(s) from Home Assistant, %d new; %d no longer there but kept",
+                 sum(counts.values()), added, missing,
+                 extra={"event": "learned", "names": sum(counts.values()), "new": added, "missing": missing,
+                        "types": counts})
+
+    async def keep_learning(self):
+        """Learn on start and every DISPATCH_LEARN_HOURS. After a failure, try again in 5 minutes."""
+        while True:
+            try:
+                await self.learn()
+                delay = self.args.learn_hours * 3600
+            except ha.HomeAssistantError as err:
+                log.warning("cannot learn names from Home Assistant: %s", err, extra={"event": "learn_failed", "reason": str(err)})
+                delay = min(300, self.args.learn_hours * 3600)
+            except OSError as err:
+                log.error("cannot save learned names: %s", err, extra={"event": "learn_failed", "reason": str(err)})
+                delay = min(300, self.args.learn_hours * 3600)
+            await asyncio.sleep(delay)
 
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
@@ -184,8 +219,17 @@ class Dispatcher:
         kinds = {"echo": jobs.echo(self.args.echo_seconds), "redact": self.sending(self.redacted)}
         self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
         self.jobs.start()
+        if not (self.args.ha_url and self.args.ha_token):
+            log.info("not learning names from Home Assistant: HA_URL and HA_TOKEN aren't both set")
+        elif self.args.learn_hours <= 0:
+            log.info("not learning names from Home Assistant: DISPATCH_LEARN_HOURS is 0")
+        else:
+            self.learner = asyncio.create_task(self.keep_learning(), name="learner")
 
     async def stop(self, app):
+        if self.learner:
+            self.learner.cancel()
+            await asyncio.gather(self.learner, return_exceptions=True)
         if self.jobs:
             await self.jobs.stop()
 
@@ -208,11 +252,48 @@ def redact(args):
         print(f"\nHeld until approved, for mentioning: {', '.join(out.architecture)}")
 
 
+def learn(args):
+    """Read the home's names from Home Assistant now, and show what was found."""
+    if not (args.ha_url and args.ha_token):
+        sys.exit("set HA_URL and HA_TOKEN (in .env) to learn from Home Assistant")
+    path = os.path.join(args.data, "private", "learned.json")
+    try:
+        found = ha.names(asyncio.run(ha.fetch(args.ha_url, args.ha_token)))
+        old = {} if args.forget else gateway.read_learned(path)
+    except (ha.HomeAssistantError, gateway.GatewayError) as err:
+        sys.exit(str(err))
+    added, missing = ha.changes(old, found)
+    names = ha.union(old, found)
+    for kind, values in names.items():
+        print(f"{kind}: {len(values)}")
+    print(f"\n{added} new, {missing} no longer in Home Assistant{'' if args.forget else ' (kept)'}")
+    words = ha.single_words(names)
+    if words:
+        print(f"\nOne-word names, which may be too generic. Add any that are to 'ignore' in terms.yaml:\n")
+        print("  " + ", ".join(words))
+    if args.dry_run:
+        print("\nDry run: nothing saved.")
+    else:
+        ha.save_learned(path, names)
+        print(f"\nSaved to {path}.")
+
+
 def main():
     env = os.environ.get
     # The project folder, above src/: data/ and a local logging.json live there
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data = env("DISPATCH_DATA", os.path.join(root, "data"))
+
+    ha_url, ha_token = env("HA_URL", ""), env("HA_TOKEN", "")
+
+    if sys.argv[1:2] == ["learn"]:
+        p = argparse.ArgumentParser(prog="dispatcher.py learn", description=learn.__doc__)
+        p.add_argument("--data", default=data, help="where jobs and private files live")
+        p.add_argument("--dry-run", action="store_true", help="show what would be learned without saving it")
+        p.add_argument("--forget", action="store_true", help="drop names learned before that Home Assistant no longer has")
+        args = p.parse_args(sys.argv[2:])
+        args.ha_url, args.ha_token = ha_url, ha_token
+        return learn(args)
 
     if sys.argv[1:2] == ["redact"]:
         p = argparse.ArgumentParser(prog="dispatcher.py redact", description=redact.__doc__)
@@ -220,14 +301,18 @@ def main():
         p.add_argument("--data", default=data, help="where jobs and private files live")
         return redact(p.parse_args(sys.argv[2:]))
 
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog="'dispatcher.py redact TEXT' shows what would be sent")
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0],
+                                epilog="'dispatcher.py redact TEXT' shows what would be sent; 'dispatcher.py learn' reads names from Home Assistant now")
     p.add_argument("--data", default=data, help="where jobs and private files live")
     p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))
     p.add_argument("--port", type=int, default=int(env("DISPATCH_PORT", "11437")))
     p.add_argument("--concurrency", type=int, default=int(env("DISPATCH_CONCURRENCY", "2")), help="jobs run at once")
     p.add_argument("--echo-seconds", type=float, default=float(env("DISPATCH_ECHO_SECONDS", "5")),
                    help="how long the test 'echo' kind waits")
+    p.add_argument("--learn-hours", type=float, default=float(env("DISPATCH_LEARN_HOURS", "6")),
+                   help="hours between reading names from Home Assistant, 0 for never")
     args = p.parse_args()
+    args.ha_url, args.ha_token = ha_url, ha_token
 
     logsetup.setup("dispatcher", root)
     if args.concurrency < 1:
