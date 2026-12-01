@@ -5,8 +5,8 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.3. So far it queues jobs, runs a test `echo` kind and can redact text; nothing is sent
-to Claude yet.
+Version 0.0.4. So far it queues jobs, redacts text and holds jobs that mention your architecture;
+nothing is sent to Claude yet.
 
 ## Setting up
 
@@ -32,9 +32,31 @@ curl -X POST localhost:11437/jobs -d '{"kind": "echo", "request": "more", "threa
 curl localhost:11437/jobs/1                    # one job
 curl localhost:11437/jobs/latest               # the newest job
 curl 'localhost:11437/jobs/latest?status=done' # the newest finished job
+
+curl -X POST localhost:11437/jobs/2/approve       # send one held job anyway
+curl -X POST localhost:11437/jobs/latest/approve  # the newest held job ("send it anyway")
+curl -X POST localhost:11437/jobs/3/cancel        # cancel a queued, held or running job
+curl -X POST localhost:11437/jobs/latest/cancel   # the newest unfinished job ("cancel that")
 ```
 
-A job's status is `queued`, `held`, `running`, `done` or `failed`. A failed job's `error` says why.
+A job's status is `queued`, `held`, `running`, `done`, `failed` or `cancelled`. A failed job's
+`error` says why.
+
+Kinds:
+- `echo` waits `DISPATCH_ECHO_SECONDS`, then returns its request. It's for testing the queue.
+- `redact` returns exactly what would be sent to Claude, with its placeholders saved. It goes through
+  the same hold as the Claude kinds will, so it's for testing those.
+
+### Held jobs
+
+A job that would send something out (`redact` now, the Claude kinds later) is checked when it's
+added. If its redacted text still mentions an architecture term, it's `held` instead of queued; the
+202 answer lists the terms in `held_for`, and the job's `reason` keeps them. They never leave the
+house. Approving sends that one job, once; a later job that mentions the same terms is held again.
+Every approval is logged as a warning.
+
+A queued job is checked again just before it runs, in case the term list changed, unless it was
+approved. If the gateway can't run, such jobs are refused with a 503 and nothing is queued.
 
 ## Redaction
 
@@ -105,6 +127,9 @@ prometheus.scrape "dispatcher" {
 | `done` | info | `job`, `kind`, `seconds` |
 | `failed` | error | `job`, `kind`, `seconds`; the traceback |
 | `rejected` | info | `reason` |
+| `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |
+| `approved` | warning | `job`, `kind`; the terms are in `msg` |
+| `cancelled` | info | `job`, `kind`, `was` (queued, held or running), `seconds` if it was running |
 | `redacted` | info | `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
 | `terms` | info | `identifiers`, `architecture`, `ignore`: counts loaded from `terms.yaml` |
 | `gateway_error` | error | `reason`; nothing can be sent until it's fixed. Logged once per new problem |

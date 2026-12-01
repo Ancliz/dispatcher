@@ -1,20 +1,37 @@
 """The job queue: jobs are kept in SQLite and run by a pool of asyncio workers.
 
 A job is saved before it's run, so nothing is lost if the service stops. Jobs that were running when
-it stopped are queued again when it starts.
+it stopped are queued again when it starts. A job whose kind finds a reason to hold it (such as
+mentioning the home's architecture) waits as 'held' until it's approved or cancelled.
 """
 
 import asyncio, logging, sqlite3, time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 log = logging.getLogger("dispatcher.jobs")
 
-STATUSES = ("queued", "held", "running", "done", "failed")
+STATUSES = ("queued", "held", "running", "done", "failed", "cancelled")
 
-# A kind takes the request text and returns the result text. Raising fails the job.
-Kind = Callable[[str], Awaitable[str]]
+
+@dataclass(frozen=True)
+class Kind:
+    """What a kind of job does. `run` takes the request text and returns the result; raising fails the
+    job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
+    when the job is added and again just before it runs, unless it was approved. Raising from it
+    refuses the job when it's added and fails it when it's about to run."""
+    run: Callable[[str], Awaitable[str]]
+    check: Callable[[str], list[str]] | None = None
+
+
+class NotFound(LookupError):
+    pass
+
+
+class Conflict(ValueError):
+    """The job isn't in a state that allows this."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -27,10 +44,15 @@ CREATE TABLE IF NOT EXISTS jobs (
     error TEXT,
     created TEXT NOT NULL,
     started TEXT,
-    finished TEXT
+    finished TEXT,
+    reason TEXT,
+    approved TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id)
 """
+
+# Columns added after the first release, for databases made before them
+ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT"}
 
 
 def now_iso() -> str:
@@ -48,18 +70,27 @@ class Jobs:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        have = {row["name"] for row in self.db.execute("PRAGMA table_info(jobs)")}
+        for column, kind in ADDED_COLUMNS.items():
+            if column not in have:
+                self.db.execute(f"ALTER TABLE jobs ADD COLUMN {column} {kind}")
         self.queue: asyncio.Queue[int] = asyncio.Queue()
         self.workers: list[asyncio.Task[None]] = []
+        self.running: dict[int, asyncio.Task[str]] = {}  # job id -> the kind's task, so it can be cancelled
+        self.cancelling: set[int] = set()
 
     def get(self, job_id: int) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM jobs WHERE id = ?", [job_id]).fetchone()
         return dict(row) if row else None
 
-    def latest(self, status: str | None = None) -> dict[str, Any] | None:
-        if status is None:
+    def latest(self, *statuses: str) -> dict[str, Any] | None:
+        """The newest job, or the newest with one of `statuses`."""
+        if not statuses:
             row = self.db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 1").fetchone()
         else:
-            row = self.db.execute("SELECT * FROM jobs WHERE status = ? ORDER BY id DESC LIMIT 1", [status]).fetchone()
+            marks = ", ".join("?" * len(statuses))
+            row = self.db.execute(f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY id DESC LIMIT 1",
+                                  statuses).fetchone()
         return dict(row) if row else None
 
     def snapshot(self) -> tuple[dict[str, int], dict[str, float]]:
@@ -77,17 +108,21 @@ class Jobs:
         }
         return counts, oldest
 
-    def add(self, kind: str, request: str, thread: int | None = None) -> int:
-        """Save a job and queue it. A job without a thread starts its own, named by its id."""
+    def add(self, kind: str, request: str, thread: int | None = None) -> tuple[int, list[str]]:
+        """Save a job and queue it, or hold it if its kind's check finds a reason to. Returns the id and
+        what it's held for (empty if queued). A job without a thread starts its own, named by its id.
+        Anything the check raises is passed on, and nothing is saved."""
         if kind not in self.kinds:
             raise ValueError(f"unknown kind {kind!r}; known kinds are {', '.join(sorted(self.kinds))}")
         if thread is not None and self.get(thread) is None:
             raise ValueError(f"thread {thread} doesn't exist")
+        check = self.kinds[kind].check
+        held = check(request) if check else []
         self.db.execute("BEGIN")
         try:
             job_id = self.db.execute(
-                "INSERT INTO jobs (thread, kind, status, request, created) VALUES (coalesce(?, 0), ?, 'queued', ?, ?)",
-                (thread, kind, request, now_iso())).lastrowid
+                "INSERT INTO jobs (thread, kind, status, request, created, reason) VALUES (coalesce(?, 0), ?, ?, ?, ?, ?)",
+                (thread, kind, "held" if held else "queued", request, now_iso(), ", ".join(held) or None)).lastrowid
             assert job_id is not None
             if thread is None:
                 self.db.execute("UPDATE jobs SET thread = id WHERE id = ?", [job_id])
@@ -95,9 +130,53 @@ class Jobs:
         except BaseException:
             self.db.execute("ROLLBACK")
             raise
+        if held:
+            self.log_held(job_id, kind, held)
+        else:
+            self.queue.put_nowait(job_id)
+            log.info("queued job %d (%s)", job_id, kind, extra={"event": "queued", "job": job_id, "kind": kind})
+        return job_id, held
+
+    def log_held(self, job_id: int, kind: str, held: list[str]) -> None:
+        # The terms are the user's own architecture list; logging them locally is the audit trail
+        log.info("held job %d (%s) for mentioning %s", job_id, kind, ", ".join(held),
+                 extra={"event": "held", "job": job_id, "kind": kind, "terms": len(held)})
+
+    def approve(self, job_id: int) -> dict[str, Any]:
+        """Queue one held job. It won't be held again for what it mentions."""
+        job = self.get(job_id)
+        if job is None:
+            raise NotFound(f"job {job_id} doesn't exist")
+        approved = self.db.execute("UPDATE jobs SET status = 'queued', approved = ? WHERE id = ? AND status = 'held'",
+                                   (now_iso(), job_id)).rowcount
+        if not approved:
+            raise Conflict(f"job {job_id} is {job['status']}, not held")
         self.queue.put_nowait(job_id)
-        log.info("queued job %d (%s)", job_id, kind, extra={"event": "queued", "job": job_id, "kind": kind})
-        return job_id
+        log.warning("approved job %d (%s), which mentions %s", job_id, job["kind"], job["reason"],
+                    extra={"event": "approved", "job": job_id, "kind": job["kind"]})
+        job = self.get(job_id)
+        assert job is not None
+        return job
+
+    async def cancel(self, job_id: int) -> dict[str, Any]:
+        """Cancel one job that's queued, held or running. A running job is stopped before this returns."""
+        job = self.get(job_id)
+        if job is None:
+            raise NotFound(f"job {job_id} doesn't exist")
+        if job["status"] == "running" and job_id in self.running:
+            task = self.running[job_id]
+            self.cancelling.add(job_id)
+            task.cancel()
+            await asyncio.wait([task])
+        elif self.db.execute("UPDATE jobs SET status = 'cancelled', finished = ? WHERE id = ? AND status IN ('queued', 'held')",
+                             (now_iso(), job_id)).rowcount:
+            log.info("cancelled job %d (%s), which was %s", job_id, job["kind"], job["status"],
+                     extra={"event": "cancelled", "job": job_id, "kind": job["kind"], "was": job["status"]})
+        else:
+            raise Conflict(f"job {job_id} is {job['status']}, so it can't be cancelled")
+        job = self.get(job_id)
+        assert job is not None
+        return job
 
     def start(self) -> None:
         """Queue again the jobs that were running when the service stopped, then start the workers."""
@@ -140,25 +219,59 @@ class Jobs:
         job = self.get(job_id)
         assert job is not None
         extra = {"job": job_id, "kind": job["kind"]}
-        waited = round((datetime.fromisoformat(job["started"]) - datetime.fromisoformat(job["created"])).total_seconds(), 3)
+        kind = self.kinds.get(job["kind"])
+        if kind is None:
+            self.finish(job_id, "failed", error=f"kind {job['kind']!r} no longer exists")
+            log.error("job %d failed: its kind %s no longer exists", job_id, job["kind"], extra={"event": "failed", **extra})
+            return
+        # Checked again: the term list may have changed since the job was added
+        if kind.check and not job["approved"]:
+            try:
+                held = kind.check(job["request"])
+            except Exception as err:
+                self.finish(job_id, "failed", error=f"{type(err).__name__}: {err}")
+                log.error("job %d failed its check: %s", job_id, err, extra={"event": "failed", "seconds": 0, **extra})
+                return
+            if held:
+                self.db.execute("UPDATE jobs SET status = 'held', started = NULL, reason = ? WHERE id = ?",
+                                (", ".join(held), job_id))
+                self.log_held(job_id, job["kind"], held)
+                return
+        # Time spent held, waiting for approval, isn't time in the queue
+        waited = round((datetime.fromisoformat(job["started"])
+                        - datetime.fromisoformat(job["approved"] or job["created"])).total_seconds(), 3)
         log.info("running job %d (%s) after %.1f s queued", job_id, job["kind"], waited,
                  extra={"event": "running", "waited": waited, **extra})
         began = time.monotonic()
+        task = asyncio.create_task(kind.run(job["request"]))
+        self.running[job_id] = task
         try:
-            result = await self.kinds[job["kind"]](job["request"])
+            result = await task
         except asyncio.CancelledError:
-            raise
+            current = asyncio.current_task()
+            if job_id not in self.cancelling or (current is not None and current.cancelling()):
+                raise  # the service is stopping, so the job stays 'running' and runs again on start
+            seconds = round(time.monotonic() - began, 3)
+            self.finish(job_id, "cancelled")
+            log.info("cancelled job %d (%s) after %.1f s running", job_id, job["kind"], seconds,
+                     extra={"event": "cancelled", "seconds": seconds, "was": "running", **extra})
+            return
         except Exception as err:
             seconds = round(time.monotonic() - began, 3)
-            self.db.execute("UPDATE jobs SET status = 'failed', error = ?, finished = ? WHERE id = ?",
-                            (f"{type(err).__name__}: {err}", now_iso(), job_id))
+            self.finish(job_id, "failed", error=f"{type(err).__name__}: {err}")
             log.exception("job %d failed after %.1f s", job_id, seconds,
                           extra={"event": "failed", "seconds": seconds, **extra})
             return
+        finally:
+            self.running.pop(job_id, None)
+            self.cancelling.discard(job_id)
         seconds = round(time.monotonic() - began, 3)
-        self.db.execute("UPDATE jobs SET status = 'done', result = ?, finished = ? WHERE id = ?",
-                        (result, now_iso(), job_id))
+        self.finish(job_id, "done", result=result)
         log.info("job %d done in %.1f s", job_id, seconds, extra={"event": "done", "seconds": seconds, **extra})
+
+    def finish(self, job_id: int, status: str, result: str | None = None, error: str | None = None) -> None:
+        self.db.execute("UPDATE jobs SET status = ?, result = ?, error = ?, finished = ? WHERE id = ?",
+                        (status, result, error, now_iso(), job_id))
 
 
 def echo(seconds: float) -> Kind:
@@ -166,4 +279,4 @@ def echo(seconds: float) -> Kind:
     async def run(request: str) -> str:
         await asyncio.sleep(seconds)
         return request
-    return run
+    return Kind(run)

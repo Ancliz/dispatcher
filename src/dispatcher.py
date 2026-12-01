@@ -10,15 +10,15 @@ from aiohttp import web
 
 import gateway, jobs, logsetup
 
-VERSION = "0.0.3"
+VERSION = "0.0.4"
 
 log = logging.getLogger("dispatcher")
 
 
-def reject(reason):
+def reject(reason, status=400):
     """Refuse a job. The reason is logged, but never the request text, which isn't redacted yet."""
     log.info("rejected a job: %s", reason, extra={"event": "rejected", "reason": reason})
-    return web.json_response({"error": reason}, status=400)
+    return web.json_response({"error": reason}, status=status)
 
 
 class Dispatcher:
@@ -46,6 +46,19 @@ class Dispatcher:
             log.info("the redaction gateway works again", extra={"event": "gateway_ok"})
             self.gateway_error = None
         return self.gateway
+
+    def holds(self, text):
+        """What a job sending this text should be held for: the architecture terms left after
+        redaction. A dry run, so nothing is saved. Raises GatewayError when the gateway can't run."""
+        return self.ready_gateway().redact(text, save=False).architecture
+
+    def sending(self, run):
+        """A kind that sends text out of the house, so it's checked for architecture first."""
+        return jobs.Kind(run, check=self.holds)
+
+    async def redacted(self, text):
+        """The test 'redact' kind: returns exactly what would be sent, with placeholders saved."""
+        return self.ready_gateway().redact(text).text
 
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
@@ -102,11 +115,46 @@ class Dispatcher:
             return reject("'thread' must be a job id")
         assert self.jobs is not None
         try:
-            job_id = self.jobs.add(kind, text, thread)
+            job_id, held = self.jobs.add(kind, text, thread)
         except ValueError as err:
             return reject(str(err))
-        return web.json_response({"id": job_id, "status": "queued"}, status=202,
-                                 headers={"Location": f"/jobs/{job_id}"})
+        except gateway.GatewayError:
+            return reject("the redaction gateway can't run, so nothing was queued; see the log", status=503)
+        body = {"id": job_id, "status": "held" if held else "queued"}
+        if held:
+            body["held_for"] = held
+        return web.json_response(body, status=202, headers={"Location": f"/jobs/{job_id}"})
+
+    def target(self, request, *statuses):
+        """The job a URL names: its id, or 'latest' for the newest with one of `statuses`."""
+        assert self.jobs is not None
+        name = request.match_info["id"]
+        if name != "latest":
+            return int(name)
+        job = self.jobs.latest(*statuses)
+        if job is None:
+            raise jobs.NotFound(f"there's no {' or '.join(statuses)} job")
+        return job["id"]
+
+    async def approve_job(self, request):
+        """Send one held job anyway. 'latest' approves the newest held job ("send it anyway")."""
+        assert self.jobs is not None
+        try:
+            return web.json_response(self.jobs.approve(self.target(request, "held")))
+        except jobs.NotFound as err:
+            return web.json_response({"error": str(err)}, status=404)
+        except jobs.Conflict as err:
+            return web.json_response({"error": str(err)}, status=409)
+
+    async def cancel_job(self, request):
+        """Cancel one job. 'latest' cancels the newest job that hasn't finished ("cancel that")."""
+        assert self.jobs is not None
+        try:
+            return web.json_response(await self.jobs.cancel(self.target(request, "queued", "held", "running")))
+        except jobs.NotFound as err:
+            return web.json_response({"error": str(err)}, status=404)
+        except jobs.Conflict as err:
+            return web.json_response({"error": str(err)}, status=409)
 
     async def get_job(self, request):
         assert self.jobs is not None
@@ -121,7 +169,7 @@ class Dispatcher:
         if status is not None and status not in jobs.STATUSES:
             return web.json_response({"error": f"status must be one of {', '.join(jobs.STATUSES)}"}, status=400)
         assert self.jobs is not None
-        job = self.jobs.latest(status)
+        job = self.jobs.latest(*([status] if status else []))
         if job is None:
             return web.json_response({"error": "no jobs yet"}, status=404)
         return web.json_response(job)
@@ -133,7 +181,7 @@ class Dispatcher:
             self.ready_gateway()
         except gateway.GatewayError:
             pass  # logged; the service still runs, and workers that send will refuse to
-        kinds = {"echo": jobs.echo(self.args.echo_seconds)}
+        kinds = {"echo": jobs.echo(self.args.echo_seconds), "redact": self.sending(self.redacted)}
         self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
         self.jobs.start()
 
@@ -192,6 +240,8 @@ def main():
     app.router.add_post("/jobs", dispatcher.add_job)
     app.router.add_get("/jobs/latest", dispatcher.latest_job)
     app.router.add_get(r"/jobs/{id:\d+}", dispatcher.get_job)
+    app.router.add_post(r"/jobs/{id:\d+|latest}/approve", dispatcher.approve_job)
+    app.router.add_post(r"/jobs/{id:\d+|latest}/cancel", dispatcher.cancel_job)
     app.on_startup.append(dispatcher.start)
     app.on_cleanup.append(dispatcher.stop)
     log.info("dispatcher %s listening on %s:%d", VERSION, args.host, args.port)
