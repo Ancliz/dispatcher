@@ -57,7 +57,7 @@
   ],
   "title": "Dispatcher",
   "uid": "dispatcher",
-  "description": "The dispatcher's job queue, redaction gateway and held jobs: what's waiting and running, what finished, failed, was rejected or held, and what was redacted",
+  "description": "The dispatcher: its job queue, redaction gateway, held jobs, names learned from Home Assistant, and what was asked of Claude and how it answered",
   "tags": [
     "home-assistant",
     "claude"
@@ -1186,11 +1186,384 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Claude",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_claude_ready{job=\"$job\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "No data",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "red",
+                "value": null
+              },
+              {
+                "color": "green",
+                "value": 1
+              }
+            ]
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Not sending"
+                },
+                "1": {
+                  "text": "Ready"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "description": "Whether quick and think jobs can reach Claude: forward mode with an API key"
+    },
+    {
+      "type": "stat",
+      "title": "Answers",
+      "gridPos": {
+        "x": 4,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"reply\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Declined",
+      "gridPos": {
+        "x": 8,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"refused\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Cut short",
+      "gridPos": {
+        "x": 12,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"cut_short\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Web searches",
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"reply\" | unwrap searches [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Input from cache",
+      "gridPos": {
+        "x": 20,
+        "y": 20,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"reply\" | unwrap cache_read_tokens [$__range])) / (sum(sum_over_time({$selector} | json | event=\"reply\" | unwrap input_tokens [$__range])) + sum(sum_over_time({$selector} | json | event=\"reply\" | unwrap cache_read_tokens [$__range])) + sum(sum_over_time({$selector} | json | event=\"reply\" | unwrap cache_write_tokens [$__range])))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Share of input tokens read from the prompt cache. Stays near 0 until the cached prefix passes the API's minimum"
+    },
+    {
+      "type": "timeseries",
+      "title": "Claude answer time",
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "interval": "1m",
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "p50 {{kind}}",
+          "expr": "quantile_over_time(0.5, {$selector} | json | event=\"reply\" | unwrap seconds [$__interval]) by (kind)"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "p95 {{kind}}",
+          "expr": "quantile_over_time(0.95, {$selector} | json | event=\"reply\" | unwrap seconds [$__interval]) by (kind)"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 6,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      }
+    },
+    {
+      "type": "timeseries",
+      "title": "Claude tokens",
+      "gridPos": {
+        "x": 12,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "interval": "1m",
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "legendFormat": "in {{kind}}",
+          "expr": "sum by (kind) (sum_over_time({$selector} | json | event=\"reply\" | unwrap input_tokens [$__interval]))"
+        },
+        {
+          "refId": "B",
+          "legendFormat": "from cache {{kind}}",
+          "expr": "sum by (kind) (sum_over_time({$selector} | json | event=\"reply\" | unwrap cache_read_tokens [$__interval]))"
+        },
+        {
+          "refId": "C",
+          "legendFormat": "out {{kind}}",
+          "expr": "sum by (kind) (sum_over_time({$selector} | json | event=\"reply\" | unwrap output_tokens [$__interval]))"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "bars",
+            "pointSize": 6,
+            "spanNulls": false
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "description": "Uncached input, input read from the cache, and output, per kind"
+    },
+    {
       "type": "timeseries",
       "title": "Redaction",
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1243,7 +1616,7 @@
       "title": "Term list",
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1286,7 +1659,7 @@
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1334,7 +1707,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1377,7 +1750,7 @@
       "title": "Job events",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -1419,7 +1792,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 36,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -1471,7 +1844,7 @@
       "title": "Held and approved (audit)",
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 56,
         "w": 24,
         "h": 8
       },
@@ -1494,10 +1867,36 @@
     },
     {
       "type": "logs",
+      "title": "Sent to Claude (audit)",
+      "gridPos": {
+        "x": 0,
+        "y": 64,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "description": "Every request sent to Claude, exactly as sent: redacted",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{$selector} | json | event=\"request\" | line_format \"{{.kind}}: {{.msg}}\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "type": "logs",
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 52,
+        "y": 72,
         "w": 24,
         "h": 8
       },
@@ -1508,7 +1907,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted|gateway_error|gateway_ok|learn_failed|learn_reset\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
+          "expr": "{$selector} | json | event=~\"failed|rejected|requeued|interrupted|gateway_error|gateway_ok|learn_failed|learn_reset|refused|cut_short\" or level=~\"warning|error|critical\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
         }
       ],
       "options": {
@@ -1522,7 +1921,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 80,
         "w": 24,
         "h": 10
       },

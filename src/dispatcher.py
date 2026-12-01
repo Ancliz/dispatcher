@@ -151,6 +151,12 @@ class Dispatcher:
                 f'dispatcher_terms{{section="ignore"}} {len(terms.ignore)}',
                 f'dispatcher_terms{{section="learned"}} {terms.learned}'
             ]
+        ready = int(self.args.mode == "forward" and bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN")))
+        lines += [
+            "# HELP dispatcher_claude_ready 1 if quick and think jobs can reach Claude: forward mode with a key. 0 in capture mode or without one.",
+            "# TYPE dispatcher_claude_ready gauge",
+            f"dispatcher_claude_ready {ready}"
+        ]
         if self.last_learned is not None:
             lines += [
                 "# HELP dispatcher_learned_timestamp_seconds When names were last learned from Home Assistant (Unix time).",

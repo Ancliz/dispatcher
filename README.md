@@ -170,6 +170,7 @@ prometheus.scrape "dispatcher" {
 | `dispatcher_info{version}` | Always 1; shows the running version |
 | `dispatcher_gateway_ready` | 1 if the redaction gateway can run. At 0 nothing can be sent to Claude; worth an alert |
 | `dispatcher_terms{section}` | Entries in the term list: `identifiers`, `architecture` and `ignore`, plus `learned`, the identifiers from Home Assistant not already in `terms.yaml`. Missing while the gateway is broken |
+| `dispatcher_claude_ready` | 1 if `quick` and `think` can reach Claude: forward mode with an API key. 0 in capture mode or without a key |
 | `dispatcher_learned_timestamp_seconds` | When names were last learned from Home Assistant. Missing until the first success. If `time() - this` passes `DISPATCH_LEARN_HOURS`, learning keeps failing; worth an alert |
 
 | `event` | Level | Fields |
@@ -222,6 +223,10 @@ Left out on purpose:
   enough to notice a sudden change.
 - **How long reading from Home Assistant takes.** It runs every few hours in the background, so its
   speed doesn't matter.
+- **Claude's tokens and answer times in Prometheus.** Each `reply` event has them, and the dashboard
+  charts them from Loki.
+- **An estimated cost.** Prices change, so a price table here would go stale; the Anthropic Console
+  shows what was actually billed. Tokens in and out are on the dashboard.
 
 ## Developing
 
