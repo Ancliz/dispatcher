@@ -5,12 +5,14 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.2. So far it queues jobs and runs a test `echo` kind; nothing is sent to Claude yet.
+Version 0.0.3. So far it queues jobs, runs a test `echo` kind and can redact text; nothing is sent
+to Claude yet.
 
 ## Setting up
 
 ```sh
 cp .env.example .env
+mkdir -p data/private && cp terms.example.yaml data/private/terms.yaml  # then fill in your own
 docker compose up -d --build
 curl http://localhost:11437/health
 curl http://localhost:11437/metrics
@@ -33,6 +35,36 @@ curl 'localhost:11437/jobs/latest?status=done' # the newest finished job
 ```
 
 A job's status is `queued`, `held`, `running`, `done` or `failed`. A failed job's `error` says why.
+
+## Redaction
+
+Nothing that identifies the home leaves this machine. Before anything is sent, the gateway:
+
+- **replaces identifiers** with stable typed placeholders such as `<HOST-1>` or `<PERSON-2>`, and puts
+  the real names back into answers. Identifiers are the names in `data/private/terms.yaml`, plus
+  anything that looks like a private or IPv6 address, a MAC or Zigbee address, an email, an
+  Australian phone number, coordinates, a token or password, a long random-looking key or id, or a
+  host on a local name (`.lan`, `.local`, `.home.arpa`, `.ts.net`...), including its port.
+- **reports architecture terms** (products, models, how things connect) still in the text. These
+  aren't replaced; from step 4 they hold the job until you approve it.
+
+The term list is read again whenever it changes. Matching ignores case, and `-`, `_` and spaces in a
+name match each other, so "render box" is the same as "render-box". Names match whole words only, and
+the longest match wins. Words in `ignore` are never replaced. The placeholder map is kept in
+`data/private/placeholders.json`, so the same name gets the same placeholder in every job.
+
+It fails closed: if the term list is missing or malformed, or the map can't be saved, nothing is
+sent. To see exactly what would go out, without sending or saving anything:
+
+```sh
+.venv/bin/python dispatcher.py redact "Ask Robin why render box can't reach fileserver.lan"
+docker compose exec dispatcher python dispatcher.py redact "..."  # in the container
+```
+
+It errs towards replacing too much: version numbers that look like private addresses, or code like
+`a::b` that looks like an IPv6 address, are replaced too. It can't catch a name that isn't in the
+term list and doesn't match a pattern, such as a public address, a street name or a nickname. Add
+those to `terms.yaml`.
 
 ## Logs and metrics
 
@@ -71,6 +103,9 @@ prometheus.scrape "dispatcher" {
 | `done` | info | `job`, `kind`, `seconds` |
 | `failed` | error | `job`, `kind`, `seconds`; the traceback |
 | `rejected` | info | `reason` |
+| `redacted` | info | `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
+| `terms` | info | `identifiers`, `architecture`, `ignore`: counts loaded from `terms.yaml` |
+| `gateway_error` | error | `reason`; nothing can be sent until it's fixed |
 | `started` | info | `workers`, `waiting` |
 | `requeued` | warning | `count`, jobs that were running when the service stopped |
 | `interrupted` | warning | `count`, jobs still running at shutdown |
@@ -93,6 +128,7 @@ Left out on purpose:
 conda env create -p .venv -f environment.yml
 .venv/bin/python dispatcher.py --data ./data
 .venv/bin/python -m pytest
+.venv/bin/pyright  # strict type checks for gateway.py
 ```
 
 `logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer and chatterbox-stream-shim.

@@ -1,0 +1,5 @@
+{
+  "include": ["gateway.py"],
+  "typeCheckingMode": "strict",
+  "pythonVersion": "3.13"
+}

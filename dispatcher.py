@@ -8,9 +8,9 @@ import argparse, json, logging, os, sys
 
 from aiohttp import web
 
-import jobs, logsetup
+import gateway, jobs, logsetup
 
-VERSION = "0.0.2"
+VERSION = "0.0.3"
 
 log = logging.getLogger("dispatcher")
 
@@ -26,6 +26,7 @@ class Dispatcher:
         self.args = args
         self.started = jobs.now_iso()
         self.jobs: jobs.Jobs | None = None
+        self.gateway: gateway.Gateway | None = None
 
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
@@ -93,6 +94,13 @@ class Dispatcher:
     async def start(self, app):
         os.makedirs(self.args.data, exist_ok=True)
         log.info("data in %s", self.args.data)
+        try:
+            self.gateway = gateway.Gateway(os.path.join(self.args.data, "private"))
+            self.gateway.load()
+        except gateway.GatewayError as err:
+            # Not fatal yet, since nothing is sent to Claude. Workers that send will refuse to run
+            log.error("the redaction gateway can't run, so nothing can be sent to Claude: %s", err,
+                      extra={"event": "gateway_error", "reason": str(err)})
         kinds = {"echo": jobs.echo(self.args.echo_seconds)}
         self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
         self.jobs.start()
@@ -102,12 +110,37 @@ class Dispatcher:
             await self.jobs.stop()
 
 
+def redact(args):
+    """Show exactly what would be sent to Claude for some text, without sending or saving anything."""
+    text = " ".join(args.text) if args.text else sys.stdin.read()
+    try:
+        out = gateway.Gateway(os.path.join(args.data, "private")).redact(text, save=False)
+    except gateway.GatewayError as err:
+        sys.exit(f"nothing would be sent: {err}")
+    print("Would send:\n")
+    print(out.text.rstrip("\n"))
+    if out.replaced:
+        print("\nReplaced:")
+        width = max(map(len, out.replaced))
+        for placeholder, original in out.replaced.items():
+            print(f"  {placeholder.ljust(width)}  {original}")
+    if out.architecture:
+        print(f"\nHeld until approved, for mentioning: {', '.join(out.architecture)}")
+
+
 def main():
     env = os.environ.get
     here = os.path.dirname(os.path.abspath(__file__))
+    data = env("DISPATCH_DATA", os.path.join(here, "data"))
 
-    p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--data", default=env("DISPATCH_DATA", os.path.join(here, "data")), help="where jobs and private files live")
+    if sys.argv[1:2] == ["redact"]:
+        p = argparse.ArgumentParser(prog="dispatcher.py redact", description=redact.__doc__)
+        p.add_argument("text", nargs="*", help="the text to check (default: read from stdin)")
+        p.add_argument("--data", default=data, help="where jobs and private files live")
+        return redact(p.parse_args(sys.argv[2:]))
+
+    p = argparse.ArgumentParser(description=__doc__.splitlines()[0], epilog="'dispatcher.py redact TEXT' shows what would be sent")
+    p.add_argument("--data", default=data, help="where jobs and private files live")
     p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))
     p.add_argument("--port", type=int, default=int(env("DISPATCH_PORT", "11437")))
     p.add_argument("--concurrency", type=int, default=int(env("DISPATCH_CONCURRENCY", "2")), help="jobs run at once")

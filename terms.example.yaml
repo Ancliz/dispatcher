@@ -1,0 +1,35 @@
+# Copy to data/private/terms.yaml and fill in your own. These values are made up.
+# Matching ignores case, and "-", "_" and spaces in a name match each other ("gpu box" = "gpu-box").
+
+# Replaced with typed placeholders such as <HOST-1>, and put back in answers. Use any type names you
+# like (lowercase); each becomes the placeholder prefix.
+identifiers:
+  host:
+    - fileserver
+    - render-box
+  person:
+    - Robin Example
+    - Robin
+  room:
+    - Sunroom
+    - Back Deck
+  device:
+    - Hallway Speaker
+  network:
+    - ExampleNet-5G
+  place:
+    - 12 Example Street
+    - Exampleton
+
+# Not replaced. A job whose text still has one of these is held until you approve it.
+architecture:
+  - Home Assistant
+  - Synology
+  - Proxmox
+  - Zigbee2MQTT
+
+# Never replaced, even when an identifier or pattern matches them exactly. Mostly for generic words
+# that step 5 learns from Home Assistant, such as "Light" or "Kitchen".
+ignore:
+  - Light
+  - Switch
