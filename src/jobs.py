@@ -94,8 +94,8 @@ class Jobs:
         return dict(row) if row else None
 
     def snapshot(self) -> tuple[dict[str, int], dict[str, float]]:
-        """For metrics: how many jobs have each status, and how long the oldest queued job has waited
-        and the oldest running job has run, in seconds."""
+        """For metrics: how many jobs have each status, and in seconds how long the oldest queued job has
+        waited, the oldest held job has waited for approval, and the oldest running job has run."""
         counts: dict[str, int] = dict.fromkeys(STATUSES, 0)
         for status, count in self.db.execute("SELECT status, count(*) FROM jobs GROUP BY status"):
             counts[status] = count
@@ -104,6 +104,7 @@ class Jobs:
         age = lambda rows: max(((now - datetime.fromisoformat(r[0])).total_seconds() for r in rows), default=0.0)
         oldest = {
             "queued": age(self.db.execute("SELECT created FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1")),
+            "held": age(self.db.execute("SELECT created FROM jobs WHERE status = 'held' ORDER BY id LIMIT 1")),
             "running": age(self.db.execute("SELECT started FROM jobs WHERE status = 'running'"))
         }
         return counts, oldest

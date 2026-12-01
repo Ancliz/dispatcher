@@ -141,7 +141,7 @@ def test_snapshot(tmp_path):
         return empty, busy
 
     empty, [counts, oldest] = asyncio.run(main())
-    assert empty == (dict.fromkeys(jobs.STATUSES, 0), {"queued": 0.0, "running": 0.0})
+    assert empty == (dict.fromkeys(jobs.STATUSES, 0), {"queued": 0.0, "held": 0.0, "running": 0.0})
     assert counts == {"queued": 1, "held": 0, "running": 1, "done": 0, "failed": 0, "cancelled": 0}
     assert 0.2 <= oldest["queued"] < 2 and 0.2 <= oldest["running"] < 2
 
@@ -340,3 +340,16 @@ def test_an_older_database_gets_the_new_columns(tmp_path):
 
     job = asyncio.run(main())
     assert job["reason"] is None and job["approved"] is None and job["request"] == "old"
+
+
+def test_snapshot_ages_held_jobs(tmp_path):
+    async def main():
+        store = jobs.Jobs(str(tmp_path / "jobs.db"), {"send": checked(["Fakeware"])}, concurrency=1)
+        store.add("send", "Fakeware")
+        await asyncio.sleep(0.2)
+        counts, oldest = store.snapshot()
+        await store.stop()
+        return counts, oldest
+
+    counts, oldest = asyncio.run(main())
+    assert counts["held"] == 1 and 0.2 <= oldest["held"] < 2

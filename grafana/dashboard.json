@@ -57,7 +57,7 @@
   ],
   "title": "Dispatcher",
   "uid": "dispatcher",
-  "description": "The dispatcher's job queue and redaction gateway: what's waiting and running, what finished, failed or was rejected, and what was redacted",
+  "description": "The dispatcher's job queue, redaction gateway and held jobs: what's waiting and running, what finished, failed, was rejected or held, and what was redacted",
   "tags": [
     "home-assistant",
     "claude"
@@ -878,11 +878,178 @@
       }
     },
     {
+      "type": "stat",
+      "title": "Held",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"held\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Jobs held for mentioning architecture, including ones held again before running"
+    },
+    {
+      "type": "stat",
+      "title": "Approved",
+      "gridPos": {
+        "x": 6,
+        "y": 12,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"approved\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "orange"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Held jobs sent anyway"
+    },
+    {
+      "type": "stat",
+      "title": "Cancelled",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"cancelled\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "type": "stat",
+      "title": "Oldest held",
+      "gridPos": {
+        "x": 18,
+        "y": 12,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "dispatcher_oldest_job_seconds{job=\"$job\", status=\"held\"}",
+          "instant": true
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "0",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "description": "How long the oldest held job has waited for approval. Approve or cancel it"
+    },
+    {
       "type": "timeseries",
       "title": "Redaction",
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -935,7 +1102,7 @@
       "title": "Term list",
       "gridPos": {
         "x": 12,
-        "y": 12,
+        "y": 16,
         "w": 12,
         "h": 8
       },
@@ -978,7 +1145,7 @@
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 20,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -1026,7 +1193,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 20,
+        "y": 24,
         "w": 12,
         "h": 8
       },
@@ -1066,10 +1233,10 @@
     },
     {
       "type": "timeseries",
-      "title": "Jobs finished",
+      "title": "Job events",
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1082,7 +1249,7 @@
         {
           "refId": "A",
           "legendFormat": "{{event}}",
-          "expr": "sum by (event) (count_over_time({$selector} | json | event=~\"done|failed|rejected\" [$__interval]))"
+          "expr": "sum by (event) (count_over_time({$selector} | json | event=~\"done|failed|rejected|cancelled|held|approved\" [$__interval]))"
         }
       ],
       "fieldConfig": {
@@ -1111,7 +1278,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1160,10 +1327,36 @@
     },
     {
       "type": "logs",
+      "title": "Held and approved (audit)",
+      "gridPos": {
+        "x": 0,
+        "y": 40,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "description": "Every job held for mentioning architecture, and every approval to send one anyway",
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "{$selector} | json | event=~\"held|approved\" | line_format \"{{.level}} {{.event}}: {{.msg}}\""
+        }
+      ],
+      "options": {
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "type": "logs",
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 48,
         "w": 24,
         "h": 8
       },
@@ -1188,7 +1381,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 56,
         "w": 24,
         "h": 10
       },

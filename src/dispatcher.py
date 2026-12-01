@@ -83,7 +83,7 @@ class Dispatcher:
             "# HELP dispatcher_jobs Jobs in the database, by status.",
             "# TYPE dispatcher_jobs gauge",
             *(f'dispatcher_jobs{{status="{s}"}} {n}' for s, n in counts.items()),
-            "# HELP dispatcher_oldest_job_seconds How long the oldest queued job has waited, and the oldest running job has run.",
+            "# HELP dispatcher_oldest_job_seconds How long the oldest queued job has waited, the oldest held job has waited for approval, and the oldest running job has run.",
             "# TYPE dispatcher_oldest_job_seconds gauge",
             *(f'dispatcher_oldest_job_seconds{{status="{s}"}} {age:.3f}' for s, age in oldest.items()),
             "# HELP dispatcher_gateway_ready 1 if the redaction gateway can run; at 0 nothing can be sent to Claude.",

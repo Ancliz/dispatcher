@@ -114,7 +114,7 @@ prometheus.scrape "dispatcher" {
 | Metric | Meaning |
 | --- | --- |
 | `dispatcher_jobs{status}` | Jobs in the database with each status |
-| `dispatcher_oldest_job_seconds{status}` | How long the oldest `queued` job has waited, and the oldest `running` job has run. A value that keeps climbing means a stuck queue or a hung job |
+| `dispatcher_oldest_job_seconds{status}` | How long the oldest `queued` job has waited, the oldest `held` job has waited for approval, and the oldest `running` job has run. A value that keeps climbing means a stuck queue, a forgotten held job or a hung job |
 | `dispatcher_workers` | Jobs that can run at once |
 | `dispatcher_info{version}` | Always 1; shows the running version |
 | `dispatcher_gateway_ready` | 1 if the redaction gateway can run. At 0 nothing can be sent to Claude; worth an alert |
@@ -155,6 +155,9 @@ Left out on purpose:
   metrics, which is the leak the gateway exists to stop.
 - **The size of the placeholder map.** It only ever grows, and nothing is done differently because
   of its size.
+- **How long held jobs wait before they're approved, and how many terms hold each job.** These
+  describe your habits rather than the service's health. The `held` and `approved` events have the
+  times if you ever want them.
 
 ## Developing
 
