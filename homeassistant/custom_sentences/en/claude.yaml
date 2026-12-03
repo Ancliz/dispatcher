@@ -39,8 +39,41 @@ intents:
       - sentences:
           - "follow me"
           - "[send] <claude>'s (updates|answers) [to] wherever i am"
+  ClaudeProject:
+    data:
+      - sentences:
+          - "switch <claude> to [the] {project}"
+          - "(put|set) <claude> on [the] {project}"
+          - "<claude>[,] (work on|use) [the] {project}"
+          - "(work on|use) [the] {project} with <claude>"
+      - sentences:
+          - "<claude>[,] no project"
+          - "(clear|drop) <claude>'s project"
+          - "no project for <claude>"
+        slots:
+          project: "no project"
+      - sentences:
+          - "<claude>[,] (pick|choose|work out) the project [yourself|automatically]"
+          - "(pick|choose|work out) <claude>'s project [automatically]"
+        slots:
+          project: "automatic"
+  # The answer when the dispatcher asks which project a question is about. Each starts and ends
+  # with a fixed word, so everyday commands like "turn on the big one" aren't caught; a bare project
+  # name goes to the language model, which calls script.claude_pick_project
+  ClaudePick:
+    data:
+      - sentences:
+          - "the {project} (one|project)"
+          - "(it's|it is|for|about|in) [the] {project} (one|project)"
+      - sentences:
+          - "neither [one|of them]"
+          - "none of them"
+        slots:
+          project: "neither"
 lists:
   request:
+    wildcard: true
+  project:
     wildcard: true
   target:
     wildcard: true

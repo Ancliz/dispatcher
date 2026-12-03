@@ -10,13 +10,13 @@ input_select:
     icon: mdi:speaker-wireless
     options:
       - Follow me
-  # The notes project new questions belong to. The dispatcher fills in a project for each folder
-  # in the notes repo
+  # The notes project new questions belong to. Automatic works it out from each question; the
+  # dispatcher adds No project and a project for each folder in the notes repo
   claude_project:
     name: Claude project
     icon: mdi:notebook-outline
     options:
-      - No project
+      - Automatic
 
 rest_command:
   dispatcher_voice:
@@ -81,6 +81,32 @@ script:
             action: ask
             request: "{{ request }}"
             think: "{{ think | default(false) | bool }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  # For the local language model too: expose it to Assist. When a question could be about more
+  # than one project, the dispatcher asks which, and tells the language model to call this with the answer
+  claude_pick_project:
+    alias: Claude, pick a project
+    description: >-
+      Answers Claude's dispatcher when it has just asked which project the user's question is about.
+      Call it only then, with the project the user named, or "no project" if they said neither. Tell
+      the user what this returns.
+    icon: mdi:notebook-check-outline
+    mode: parallel
+    fields:
+      project:
+        description: The project the user named, exactly as the dispatcher listed it, or "no project".
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: pick
+            target: "{{ project }}"
         response_variable: result
       - stop: Done
         response_variable: result
@@ -177,6 +203,30 @@ intent_script:
         data:
           body:
             action: follow
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudePick:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: pick
+            target: "{{ project }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeProject:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: project
+            target: "{{ project }}"
         response_variable: result
       - stop: Done
         response_variable: result

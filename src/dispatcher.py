@@ -6,15 +6,23 @@ This file has the HTTP API, the job kinds, learning names and the command line; 
 answers, voice.py has the voice commands and notes.py reads the notes repo.
 """
 
-import argparse, asyncio, json, logging, os, subprocess, sys, time
+import argparse, asyncio, json, logging, os, re, subprocess, sys, time
+from datetime import datetime
 
 from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.0.11"
+VERSION = "0.0.12"
 
 log = logging.getLogger("dispatcher")
+
+# Words that carry on from the last question, so it goes in the same project
+CONTINUING = re.compile(r"\b(continue|carry on|keep going|keep working|next step|pick up|where were we|"
+                        r"where we left off|resume|follow up|more on)\b", re.IGNORECASE)
+
+# How long a question can carry on in the last one's project, in hours
+CONTINUE_HOURS = 6
 
 # Joins a brief's two parts for one redaction pass. NULs are taken out of the parts first, so it can
 # only be the separator, and no gateway pattern matches it
@@ -39,7 +47,7 @@ class Dispatcher:
         self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
         self.notes = notes.Notes(args.notes, os.path.join(args.data, "notes.db"))
         self.announcer = announcer.Announcer(args, self.notes.projects)
-        self.voice = voice.Voice(self.announcer)
+        self.voice = voice.Voice(self.announcer, self.project_for)
 
     def ready_gateway(self):
         """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
@@ -88,6 +96,40 @@ class Dispatcher:
                 raise jobs.JobError(str(err)) from None
             return jobs.Outcome(gw.restore(answer.text), gw.restore(answer.say))
         return self.sending(run, announce=True)
+
+    def project_for(self, text):
+        """Which project a new question goes in, as a notes.Inference: the one chosen in the dropdown,
+        or with Automatic, the one it names or whose notes it shares most with, or the last question's
+        if it carries on from it. No project if it's unclear or No project is chosen, and candidates to
+        ask about if it's ambiguous. Never raises: a question can always go without a project."""
+        choice = self.announcer.project_choice()
+        try:
+            projects = self.notes.projects()
+            if choice in projects:
+                return notes.Inference(choice, "chosen")
+            if choice != announcer.AUTOMATIC or not projects:
+                return notes.Inference(None, "none chosen")
+            # The notes are redacted, so the question is too (a dry run) for placeholders to match
+            found = self.notes.infer(self.ready_gateway().redact(text, save=False).text)
+            if found.why == "unclear" and CONTINUING.search(text):
+                found = self.continued(projects) or found
+        except (notes.NotesError, gateway.GatewayError) as err:
+            log.warning("couldn't work out a question's project: %s", err, extra={"event": "notes_error", "reason": str(err)})
+            return notes.Inference(None, "unreadable")
+        if found.project or found.candidates:
+            log.info("the question seems to be about %s (%s)", found.project or " or ".join(found.candidates), found.why,
+                     extra={"event": "project_inferred", "project": found.project, "why": found.why,
+                            "candidates": len(found.candidates)})
+        return found
+
+    def continued(self, projects):
+        """The last question's project, if it had one and was asked within CONTINUE_HOURS."""
+        assert self.jobs is not None
+        row = self.jobs.db.execute("SELECT project, created FROM jobs WHERE project IS NOT NULL ORDER BY id DESC LIMIT 1").fetchone()
+        if row is None or row["project"] not in projects:
+            return None
+        age = datetime.now().astimezone() - datetime.fromisoformat(row["created"])
+        return notes.Inference(row["project"], "continued") if age.total_seconds() < CONTINUE_HOURS * 3600 else None
 
     def brief(self, job_id, question, gw):
         """The job's question with its project's background, if it has a project. `question` is already

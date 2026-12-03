@@ -5,7 +5,7 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.11. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.12. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 Questions can belong to a project in the notes repo, and Claude gets that project's background.
 
@@ -156,7 +156,8 @@ Home Assistant only passes each command on and speaks the answer.
 5. In Settings → Voice assistants, turn on **Prefer handling commands locally** for your assistant,
    so these sentences match before the language model sees them. To let the language model hand
    questions to Claude by itself, expose `script.ask_claude` and `script.claude_answer` on the
-   Expose tab.
+   Expose tab. Expose `script.claude_pick_project` too, so a bare project name answers "which
+   project is that about?".
 
 | Say | Does |
 | --- | --- |
@@ -167,6 +168,8 @@ Home Assistant only passes each command on and speaks the answer.
 | "Cancel that" | Cancels the newest question that hasn't finished |
 | "Send updates to {sink or room}" | Sets the override; "the" in front is fine |
 | "Follow me" | Clears the override |
+| "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
+| "The {project} one", "neither of them" | Answers "which project is that about?" |
 
 The acknowledgement plays at once: each is fixed text, so Home Assistant caches its speech after its first use. The answer follows
 as soon as Claude has written its spoken line, which comes first, without the announcement chime and
@@ -200,8 +203,27 @@ A separate git repo, `memory/` beside this project by default, holds what Claude
     projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
 
 The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
-and a question asked by voice belongs to the project it's set to; "No project" for none. Like the
-override, the choice is put back after Home Assistant restarts.
+with **Automatic** (the default) and **No project**. Set it by voice ("switch Claude to the homelab
+project") or in Home Assistant. Like the override, the choice is put back after Home Assistant
+restarts. Set to a project, every question asked by voice goes in it. On Automatic, each question's
+project is worked out on this machine, with nothing extra sent anywhere:
+
+1. **Named:** a question naming a project goes in it. "Home lab", "home-lab" and "homelab" all
+   name `homelab`.
+2. **From the notes:** otherwise, the project whose `state.md` and accepted decisions share the most
+   words with the question, if at least two (a placeholder such as `<HOST-1>` counts twice, being
+   specific; short and common words don't count).
+3. **Carrying on:** otherwise, a question that says "continue", "carry on", "keep going", "next
+   step", "where were we" and the like goes in the last question's project, if it was asked in the
+   last 6 hours.
+
+If two projects are named, or the runner-up shares at least 60% as much as the best, it's ambiguous,
+so it asks. The reply is "Hold on.", then the satellite asks "Is that about homelab or networking?"
+and listens without the wake word. Answer "the homelab one", or "neither of them" for no project; a
+bare "homelab" goes to the language model, which passes it on through `script.claude_pick_project`.
+Nothing is sent to Claude until you answer, "cancel that" drops the question, and it's forgotten
+after 3 minutes. Without a satellite to ask on, the reply asks instead, and you answer "the homelab
+one" with the wake word.
 
 A `quick` or `think` question in a project goes to Claude with a brief: the project's `state.md`,
 then the accepted decisions that best match the question (up to five, each cut at 2,000 characters),
@@ -361,6 +383,10 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `project_restored` | info | `option`: put back after Home Assistant reset the dropdown |
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`; never what was searched for |
+| `project_inferred` | info | `project` (or none), `why` (named, notes, continued or ambiguous), `candidates`: Automatic chose a project, or found it ambiguous; never the question |
+| `unknown_project` | info | A project was asked for by voice that isn't in the notes |
+| `conversation` | info | `satellite`: it asked which project and listened for the answer |
+| `conversation_failed` | error | `satellite`, `reason`: it couldn't ask on the satellite |
 | `notes_error` | warning | `reason`, `job` if a question went without its notes: the notes couldn't be read |
 | `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |

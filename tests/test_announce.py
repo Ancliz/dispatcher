@@ -363,7 +363,7 @@ def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
         (tmp_path / "targets.yaml").write_text(yaml.safe_dump(targets))
 
     async def main():
-        selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "No project"}
+        selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "Automatic"}
         fake = FakeHA(states={**selects, **(states or {})})
         d = Dispatcher(args(tmp_path, await fake.start()))
         await d.start(None)
@@ -721,7 +721,7 @@ def test_the_project_dropdown_lists_the_notes_projects(tmp_path):
         await until(lambda: any(c[2]["entity_id"] == "input_select.claude_project" for c in fake.calls))
         return [c[2]["options"] for c in fake.calls if c[2]["entity_id"] == "input_select.claude_project"][0]
 
-    assert run_dispatcher(tmp_path, body) == ["No project", "garden", "homelab"]
+    assert run_dispatcher(tmp_path, body) == ["Automatic", "No project", "garden", "homelab"]
 
 
 def test_a_voice_question_belongs_to_the_chosen_project(tmp_path):
@@ -748,14 +748,14 @@ def test_the_project_is_put_back_after_home_assistant_restarts(tmp_path):
         await until(lambda: d.announcer.ha_connected)
         await fake.change("input_select.claude_project", "homelab")
         await until(lambda: d.jobs.recall("project") == "homelab")
-    run_dispatcher(tmp_path, first, states={"input_select.claude_project": "No project"})
+    run_dispatcher(tmp_path, first)
 
     async def second(d, fake):
         await until(lambda: fake.states["input_select.claude_project"] == "homelab")
         return True
     (tmp_path / "private" / "terms.yaml").unlink()
     (tmp_path / "private").rmdir()
-    assert run_dispatcher(tmp_path, second, states={"input_select.claude_project": "No project"})
+    assert run_dispatcher(tmp_path, second)
 
 
 def test_a_job_can_name_a_project(tmp_path):
@@ -831,3 +831,93 @@ def test_a_job_whose_notes_are_broken_goes_without_them(tmp_path, caplog):
 
     assert run_dispatcher(tmp_path, body) == ["when do backups run"]
     assert "goes without its notes: homelab/decisions/0001-bad.md" in caplog.text
+
+# Choosing the project
+
+def test_voice_switches_the_project(tmp_path):
+    projects(tmp_path, "home-lab")
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        said = [await say(d, action="project", target=t) for t in ["the Home Lab project", "no project", "automatic", "garden", ""]]
+        return said, fake.states["input_select.claude_project"]
+
+    said, state = run_dispatcher(tmp_path, body)
+    assert said == ["Okay, Claude's questions will go in home-lab.", "Okay, Claude's questions won't go in a project.",
+                    "Okay, Claude will work out the project from each question.", "I don't know a project called garden.",
+                    "Which project should Claude work on?"]
+    assert state == "Automatic"
+
+
+def test_automatic_works_out_the_project_and_carries_it_on(tmp_path):
+    folder = tmp_path / "notes" / "projects" / "homelab"
+    folder.mkdir(parents=True)
+    (folder / "state.md").write_text("Nightly backups of <HOST-1> go offsite weekly.")
+    projects(tmp_path, "garden")
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        asked = ["what's new in the garden", "are the offsite backups running", "carry on with that",
+                 "why is the sky blue"]
+        for text in asked:
+            await say(d, action="ask", request=text)
+        await say(d, action="project", target="garden")
+        await say(d, action="ask", request="are the offsite backups running")
+        return [d.jobs.get(n)["project"] for n in range(1, 6)]
+
+    assert run_dispatcher(tmp_path, body) == ["garden", "homelab", "homelab", None, "garden"]
+
+def two_projects(tmp_path):
+    for name in ["homelab", "garden"]:
+        folder = tmp_path / "notes" / "projects" / name
+        folder.mkdir(parents=True)
+        (folder / "state.md").write_text("The pump backups run on <HOST-7>.")
+
+
+def test_an_ambiguous_question_asks_which_project_on_the_satellite(tmp_path):
+    two_projects(tmp_path)
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.study")
+        reply = await say(d, action="ask", request="are the pump backups running")
+        await asyncio.sleep(0.1)
+        waited = [c for c in fake.calls if c[1] == "start_conversation"]  # still saying "Hold on."
+        await fake.change("assist_satellite.study", "idle")
+        await until(lambda: any(c[1] == "start_conversation" for c in fake.calls))
+        assert waited == []
+        asked = [c[2] for c in fake.calls if c[1] == "start_conversation"][0]
+        nothing_yet = d.jobs.latest()
+        wrong = await say(d, action="pick", target="the orchard one")
+        picked = await say(d, action="pick", target="the Garden one")
+        again = await say(d, action="pick", target="garden")
+        return reply, asked, nothing_yet, wrong, picked, d.jobs.latest()["project"], again
+
+    reply, asked, nothing_yet, wrong, picked, project, again = run_dispatcher(tmp_path, body)
+    assert reply == "Hold on."
+    assert asked["entity_id"] == "assist_satellite.study" and asked["preannounce"] is False
+    assert asked["start_message"] == "Is that about garden or homelab?"
+    assert "claude_pick_project" in asked["extra_system_prompt"] and "garden, homelab" in asked["extra_system_prompt"]
+    assert nothing_yet is None  # nothing is queued until you say
+    assert wrong == "I don't know a project called orchard. Is it garden or homelab?"
+    assert picked in ACKNOWLEDGEMENTS and project == "garden"
+    assert again == "There's no question waiting for a project."
+
+
+def test_neither_and_cancel_and_no_satellite(tmp_path):
+    two_projects(tmp_path)
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        asked = await say(d, action="ask", request="are the pump backups running")  # no satellite heard yet
+        neither = await say(d, action="pick", target="neither of them")
+        project = d.jobs.latest()["project"]
+        await say(d, action="ask", request="are the pump backups running")
+        dropped = await say(d, action="cancel")
+        return asked, neither, project, dropped, d.jobs.latest()["id"]
+
+    asked, neither, project, dropped, last = run_dispatcher(tmp_path, body)
+    assert asked == "Is that about garden or homelab? Say the garden one, or neither."
+    assert neither in ACKNOWLEDGEMENTS and project is None
+    assert dropped == "Okay, I've dropped that question." and last == 1

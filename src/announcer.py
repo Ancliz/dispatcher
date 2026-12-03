@@ -6,7 +6,7 @@ two dropdowns (where updates go, and the notes project new questions belong to),
 acknowledged, anything else once it's done. Messages are never logged.
 """
 
-import asyncio, json, logging, os, time
+import asyncio, json, logging, os, re, time
 from datetime import datetime
 
 from aiohttp import web
@@ -22,7 +22,9 @@ BUSY = ("listening", "processing", "responding")
 # The longest a follow-up waits for the satellite, in seconds, in case its state never comes back
 QUIET_WAIT = 15
 
-# The project dropdown's first option: questions that don't belong to a notes project
+# The project dropdown's first option, which Home Assistant resets it to: each question's project is
+# worked out from what it says. The other fixed option is for questions in no project
+AUTOMATIC = "Automatic"
 NO_PROJECT = "No project"
 
 # How often the project folders are looked at again, in seconds, so a new one shows in the dropdown
@@ -41,6 +43,11 @@ async def json_body(request):
     except ValueError:
         return None
     return body if isinstance(body, dict) else None
+
+
+def same_name(text):
+    """A name with case, spaces, "-" and "_" ignored, so "Home Lab" is "homelab"."""
+    return re.sub(r"[\s_-]+", "", text).lower()
 
 
 def spoken(job):
@@ -234,16 +241,16 @@ class Announcer:
         await self.set_project_options()
 
     async def set_project_options(self):
-        """Fill the project dropdown with No project and every project in the notes repo."""
+        """Fill the project dropdown with Automatic, No project and every project in the notes repo."""
         try:
-            options = [NO_PROJECT, *self.projects()]
+            options = [AUTOMATIC, NO_PROJECT, *self.projects()]
         except notes.NotesError as err:
             log.warning("couldn't list the notes projects: %s", err, extra={"event": "notes_error", "reason": str(err)})
             return
         # Noted even if it fails, so a missing dropdown isn't retried and logged every minute; it's
         # tried again when Home Assistant restarts
         self.project_options = options
-        await self.fill(self.args.project_entity, options, "project", NO_PROJECT, "the project is", "project_restored")
+        await self.fill(self.args.project_entity, options, "project", AUTOMATIC, "the project is", "project_restored")
 
     async def fill(self, entity, options, key, first, saying, restored_event):
         """Set an input_select's options, then put back the choice remembered under `key`: Home
@@ -272,20 +279,66 @@ class Announcer:
         while True:
             await asyncio.sleep(PROJECTS_EVERY)
             try:
-                options = [NO_PROJECT, *self.projects()]
+                options = [AUTOMATIC, NO_PROJECT, *self.projects()]
             except notes.NotesError:
                 continue  # logged when the options are next set
             if self.ha_connected and options != self.project_options:
                 await self.set_project_options()
 
-    def project(self):
-        """The notes project chosen in the dropdown, for a new question, or None."""
+    def project_choice(self):
+        """What the project dropdown is set to: a project, AUTOMATIC (the default) or NO_PROJECT."""
         assert self.jobs is not None
-        chosen = self.jobs.recall("project")
+        return self.jobs.recall("project") or AUTOMATIC
+
+    async def choose_project(self, target):
+        """Set the project dropdown from a spoken name, matched loosely: case, spaces, "-", "_", a
+        leading "the" and a trailing "project" don't matter. Returns the option chosen. Raises
+        AnnounceError if nothing matches (404) or it can't be set."""
+        if self.home is None:
+            raise AnnounceError("set HA_URL and HA_TOKEN to change the project")
         try:
-            return chosen if chosen in self.projects() else None
-        except notes.NotesError:
-            return None
+            projects = self.projects()
+        except notes.NotesError as err:
+            raise AnnounceError(str(err)) from None
+        spoken = re.sub(r"^\s*the\s+", "", target, flags=re.IGNORECASE)
+        heard = {same_name(spoken), same_name(re.sub(r"\s+project\s*$", "", spoken, flags=re.IGNORECASE))}
+        option = next((o for o in [AUTOMATIC, NO_PROJECT, *projects] if same_name(o) in heard), None)
+        if option is None:
+            # Whatever was heard, so it isn't logged
+            log.info("no project matches the one asked for", extra={"event": "unknown_project"})
+            raise AnnounceError("that isn't a project in the notes repo", status=404)
+        try:
+            await self.home.call("input_select", "select_option", {"entity_id": self.args.project_entity, "option": option})
+        except homeassistant.HomeAssistantError as err:
+            log.warning("couldn't set the project: %s", err, extra={"event": "project_failed", "reason": str(err)})
+            raise AnnounceError(str(err), status=502) from None
+        self.changed(self.args.project_entity, option)
+        return option
+
+    def converse(self, message, prompt):
+        """Have the satellite last spoken to say `message` and listen for the answer, without the wake
+        word, once it's finished what it's saying. `prompt` tells the language model what the answer is
+        for, if it gets it. Returns False if there's no satellite to do it, so nothing was started."""
+        assert self.jobs is not None
+        satellite = self.jobs.recall("last_satellite")
+        if self.home is None or not self.ha_connected or not satellite:
+            return False
+        task = asyncio.create_task(self.start_conversation(satellite, message, prompt), name="conversation")
+        self.speaking.add(task)
+        task.add_done_callback(self.speaking.discard)
+        return True
+
+    async def start_conversation(self, satellite, message, prompt):
+        assert self.home is not None
+        await self.until_quiet()
+        try:
+            await self.home.call("assist_satellite", "start_conversation", {
+                "entity_id": satellite, "start_message": message, "preannounce": False, "extra_system_prompt": prompt})
+        except homeassistant.HomeAssistantError as err:
+            log.error("couldn't ask on %s: %s", satellite, err,
+                      extra={"event": "conversation_failed", "satellite": satellite, "reason": str(err)})
+            return
+        log.info("asked on %s and listened", satellite, extra={"event": "conversation", "satellite": satellite})
 
     async def ready(self):
         """Home Assistant is connected and has finished starting."""

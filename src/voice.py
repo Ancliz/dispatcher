@@ -4,12 +4,14 @@ Each answers with the sentence for the voice assistant to say, so the wording li
 Assistant only passes commands on. What was asked is never logged.
 """
 
-import random
+import random, re, time
+from dataclasses import dataclass
 
 from aiohttp import web
 
 import announce, gateway, jobs
-from announcer import LONGEST, AnnounceError, Announcer, json_body
+import notes
+from announcer import AUTOMATIC, LONGEST, NO_PROJECT, AnnounceError, Announcer, json_body, same_name
 
 # Replies to a quick voice question, one picked at random. Each is fixed text, so after its first use
 # Home Assistant has its speech cached and it plays at once; the answer's spoken line follows as soon
@@ -25,25 +27,47 @@ ACKNOWLEDGEMENTS = [
 ]
 
 
-def spoken_list(items):
-    """"a", "a and b", "a, b and c"."""
-    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+# Said while the satellite gets ready to ask which project a question is about. Fixed, so it's cached
+HOLD_ON = "Hold on."
+
+# How long a question waits for you to say which project it's about, in seconds
+PICK_WAIT = 180
+
+
+def spoken_list(items, last="and"):
+    """"a", "a and b", "a, b and c"; or with last="or", "a, b or c"."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" {last} " + items[-1]
+
+
+@dataclass(frozen=True)
+class Pending:
+    """A question waiting for you to say which project it's about."""
+    text: str
+    think: bool
+    candidates: list[str]
+    asked: float  # monotonic
 
 
 class Voice:
-    def __init__(self, announcer: Announcer):
+    def __init__(self, announcer: Announcer, project_for=lambda text: notes.Inference(None, "none chosen")):
+        """`project_for` says which notes project a new question goes in (a notes.Inference)."""
         self.announcer = announcer
+        self.project_for = project_for
+        self.pending: Pending | None = None
         self.jobs: jobs.Jobs | None = None  # set once the job store exists
 
     async def handle(self, request):
         """What Home Assistant's voice commands call. Always answers 200 with {"speech": ...}, the
         sentence to say, because Home Assistant's rest_command can't read the body of an error.
         {"action": "ask", "request": ..., "think": false}, "latest", "approve", "cancel",
-        {"action": "updates", "target": ...} and "follow"."""
+        {"action": "updates", "target": ...}, "follow", {"action": "project", "target": ...}, where
+        the target is a project, "automatic" or "no project", and {"action": "pick", "target": ...},
+        the answer to "which project is that about?"."""
         body = await json_body(request)
         action = body.get("action") if body else None
         handlers = {"ask": self.ask, "latest": self.latest, "approve": self.approve,
-                    "cancel": self.cancel, "updates": self.updates, "follow": self.follow}
+                    "cancel": self.cancel, "updates": self.updates, "follow": self.follow, "project": self.project,
+                    "pick": self.pick}
         if action not in handlers:
             return web.json_response({"error": f"'action' must be one of {', '.join(handlers)}"}, status=400)
         assert body is not None
@@ -53,9 +77,16 @@ class Voice:
         text, think = body.get("request"), body.get("think") is True
         if not isinstance(text, str) or not text.strip():
             return "I didn't catch the question."
+        found = self.project_for(text.strip())
+        if found.candidates:
+            return self.ask_which(text.strip(), think, found.candidates)
+        return self.queue(text.strip(), think, found.project)
+
+    def queue(self, text, think, project):
+        """Queue a question and say so, or say why it wasn't."""
         assert self.jobs is not None
         try:
-            job_id, held = self.jobs.add("think" if think else "quick", text.strip(), project=self.announcer.project())
+            job_id, held = self.jobs.add("think" if think else "quick", text, project=project)
         except gateway.GatewayError:
             return "I can't ask Claude right now: the privacy check isn't working, so nothing was sent."
         except ValueError:
@@ -67,6 +98,41 @@ class Voice:
             return "Okay, Claude will think it over. I'll tell you when it answers."
         self.announcer.expect(job_id)
         return random.choice(ACKNOWLEDGEMENTS)
+
+    def ask_which(self, text, think, candidates):
+        """Hold a question until you say which project it's about. The satellite asks and listens for
+        the answer, if there is one; otherwise the reply asks, and you answer with "the ... one"."""
+        self.pending = Pending(text, think, candidates, time.monotonic())
+        question = f"Is that about {spoken_list(candidates, 'or')}?"
+        prompt = (f"Claude's dispatcher has just asked the user whether their question is about "
+                  f"{spoken_list(candidates, 'or')}. When they answer, call the script claude_pick_project with the "
+                  f"project they named, written exactly as one of: {', '.join(candidates)}; or with \"no project\" "
+                  f"if they say neither. Then say only what it returns.")
+        if self.announcer.converse(question, prompt):
+            return HOLD_ON
+        return f"{question} Say the {candidates[0]} one, or neither."
+
+    async def pick(self, body):
+        target = body.get("target")
+        pending = self.pending
+        if pending is None or time.monotonic() - pending.asked > PICK_WAIT:
+            self.pending = None
+            return "There's no question waiting for a project."
+        if not isinstance(target, str) or not target.strip():
+            return f"Is it {spoken_list(pending.candidates, 'or')}?"
+        heard = re.sub(r"^\s*(it's|it is|for|in|about)?\s*(the\s+)?|\s+(one|project)\s*$", "", target.strip(), flags=re.IGNORECASE)
+        if same_name(heard) in ("neither", "none", "noproject", "neitherofthem", "noneofthem"):
+            self.pending = None
+            return self.queue(pending.text, pending.think, None)
+        try:
+            projects = self.announcer.projects()
+        except notes.NotesError:
+            projects = pending.candidates
+        project = next((p for p in [*pending.candidates, *projects] if same_name(p) == same_name(heard)), None)
+        if project is None:
+            return f"I don't know a project called {heard}. Is it {spoken_list(pending.candidates, 'or')}?"
+        self.pending = None
+        return self.queue(pending.text, pending.think, project)
 
     async def latest(self, body):
         assert self.jobs is not None
@@ -95,6 +161,9 @@ class Voice:
 
     async def cancel(self, body):
         assert self.jobs is not None
+        if self.pending is not None:
+            self.pending = None
+            return "Okay, I've dropped that question."
         try:
             await self.jobs.cancel(self.newest("queued", "held", "running"))
         except (jobs.NotFound, jobs.Conflict):
@@ -117,6 +186,22 @@ class Voice:
 
     async def follow(self, body):
         return await self.updates({"target": announce.FOLLOW_ME})
+
+    async def project(self, body):
+        target = body.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return "Which project should Claude work on?"
+        try:
+            option = await self.announcer.choose_project(target.strip())
+        except AnnounceError as err:
+            if err.status == 404:
+                return f"I don't know a project called {target.strip()}."
+            return "Sorry, I couldn't change Claude's project."
+        if option == AUTOMATIC:
+            return "Okay, Claude will work out the project from each question."
+        if option == NO_PROJECT:
+            return "Okay, Claude's questions won't go in a project."
+        return f"Okay, Claude's questions will go in {option}."
 
     def newest(self, *statuses):
         """The id of the newest job with one of `statuses`. Raises jobs.NotFound if there's none."""
