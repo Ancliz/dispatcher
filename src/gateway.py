@@ -79,8 +79,13 @@ class GatewayError(Exception):
 
 
 def looks_random(text: str) -> bool:
-    """True for strings with letters and digits and high entropy, as keys and ids have and words don't."""
+    """True for strings with letters and digits and high entropy, as keys and ids have and words don't.
+    A slug of plain words and numbers, like a note's file name 0007-move-the-backups, isn't random:
+    its words are still checked one by one against the names."""
     if not (any(c.isdigit() for c in text) and any(c.isalpha() for c in text)):
+        return False
+    parts = [p for p in re.split(r"[-_/]+", text) if p]
+    if len(parts) >= 3 and all(p.isalpha() or p.isdigit() for p in parts):
         return False
     counts = Counter(text)
     entropy = -sum(n / len(text) * math.log2(n / len(text)) for n in counts.values())

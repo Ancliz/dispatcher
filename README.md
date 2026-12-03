@@ -5,7 +5,7 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.12. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.13. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 Questions can belong to a project in the notes repo, and Claude gets that project's background.
 

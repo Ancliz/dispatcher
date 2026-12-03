@@ -128,6 +128,15 @@ def test_looks_random():
     assert looks_random("Zx9Qm2Lp7Rt4Vw8Yb1Nc6Hd3")
     assert not looks_random("aaaaaaaaaaaa1111111111111")
     assert not looks_random("NoDigitsInThisLongCamelCaseName")
+    # A note's file name or link is words, not a key; a UUID's parts mix letters and digits
+    assert not looks_random("0001-separate-iot-network")
+    assert not looks_random("decisions/0001-water-early-morning")
+    assert looks_random("f47ac10b-58cc-4372-a567-0e02b2c3d479")
+    assert looks_random("Zx9Qm2Lp/7Rt4Vw8Y/b1Nc6Hd3")
+
+
+def test_a_name_inside_a_slug_is_still_found(gw):
+    assert redact(gw, "see decisions/0003-fix-fileserver-fans.md") == "see decisions/0003-fix-<HOST-1>-fans.md"
 
 
 # Architecture terms
