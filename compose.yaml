@@ -14,6 +14,10 @@ services:
       DISPATCH_PORT: 11437
     ports:
       - ${DISPATCH_PORT:-11437}:11437
+    # Alloy scrapes /metrics from containers with these labels, as job="dispatcher"
+    labels:
+      metrics.scrape: "true"
+      metrics.port: "11437"
     volumes:
       # Jobs, private term lists and file logs
       - ./data:/data

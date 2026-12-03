@@ -317,6 +317,19 @@ class Dispatcher:
             "# TYPE dispatcher_claude_ready gauge",
             f"dispatcher_claude_ready {ready}"
         ]
+        try:
+            self.router.load()
+            targets = 1
+        except announce.TargetsError:
+            targets = 0
+        lines += [
+            "# HELP dispatcher_ha_connected 1 while following Home Assistant over the websocket, which tracks the satellite last spoken to. 0 if disconnected or HA_URL and HA_TOKEN aren't set.",
+            "# TYPE dispatcher_ha_connected gauge",
+            f"dispatcher_ha_connected {int(self.ha_connected)}",
+            "# HELP dispatcher_targets_ready 1 if targets.yaml can be read, so answers can be announced.",
+            "# TYPE dispatcher_targets_ready gauge",
+            f"dispatcher_targets_ready {targets}"
+        ]
         if self.last_learned is not None:
             lines += [
                 "# HELP dispatcher_learned_timestamp_seconds When names were last learned from Home Assistant (Unix time).",

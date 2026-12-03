@@ -453,3 +453,17 @@ def test_home_assistant_refusing_is_reported(tmp_path):
         return r.status
 
     assert run_dispatcher(tmp_path, body) == 502
+
+
+def test_metrics_show_announcing(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        connected = (await d.metrics(None)).text
+        (tmp_path / "targets.yaml").write_text("sinks: nope")
+        os.utime(tmp_path / "targets.yaml", (1, 1))
+        broken = (await d.metrics(None)).text
+        return connected, broken
+
+    connected, broken = run_dispatcher(tmp_path, body)
+    assert "dispatcher_ha_connected 1" in connected and "dispatcher_targets_ready 1" in connected
+    assert "dispatcher_targets_ready 0" in broken

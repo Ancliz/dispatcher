@@ -199,17 +199,8 @@ What happens is logged, and what's true right now is a metric:
 [grafana/dashboard.json](grafana/dashboard.json) is a dashboard that uses both (Dashboards → New →
 Import). Its `job` box must match the scrape's `job_name`.
 
-To scrape `/metrics`, add this to Alloy's config. Use the name of your own `prometheus.remote_write`
-component:
-
-```alloy
-prometheus.scrape "dispatcher" {
-  targets         = [{"__address__" = "<GPU-BOX>:11437"}]
-  job_name        = "dispatcher"
-  scrape_interval = "30s"
-  forward_to      = [prometheus.remote_write.default.receiver]
-}
-```
+Alloy scrapes `/metrics` from any container labelled `metrics.scrape=true`, on `metrics.port`, and
+names the job after the container. compose.yaml sets both labels, so the job is `dispatcher`.
 
 | Metric | Meaning |
 | --- | --- |
@@ -220,6 +211,8 @@ prometheus.scrape "dispatcher" {
 | `dispatcher_gateway_ready` | 1 if the redaction gateway can run. At 0 nothing can be sent to Claude; worth an alert |
 | `dispatcher_terms{section}` | Entries in the term list: `identifiers`, `architecture` and `ignore`, plus `learned`, the identifiers from Home Assistant not already in `terms.yaml`. Missing while the gateway is broken |
 | `dispatcher_claude_ready` | 1 if `quick` and `think` can reach Claude: forward mode with an API key. 0 in capture mode or without a key |
+| `dispatcher_ha_connected` | 1 while following Home Assistant over the websocket, which is how the satellite you last spoke to is known. 0 while disconnected, or if `HA_URL` and `HA_TOKEN` aren't set; worth an alert if it stays 0 |
+| `dispatcher_targets_ready` | 1 if `data/targets.yaml` can be read. At 0 nothing is announced |
 | `dispatcher_learned_timestamp_seconds` | When names were last learned from Home Assistant. Missing until the first success. If `time() - this` passes `DISPATCH_LEARN_HOURS`, learning keeps failing; worth an alert |
 
 | `event` | Level | Fields |
@@ -285,6 +278,12 @@ Left out on purpose:
   speed doesn't matter.
 - **Claude's tokens and answer times in Prometheus.** Each `reply` event has them, and the dashboard
   charts them from Loki.
+- **Announcements by sink and reason in Prometheus.** Each `announced` event has `sink` and
+  `reason`, for Loki queries; the dashboard shows how many fell back to the default, which is the
+  one that signals a problem.
+- **The satellite last spoken to, and when.** That records where you are in the house, not how the
+  service is doing; `heard` events have it if you ever need to debug tracking.
+- **The override's current setting.** Home Assistant already shows it.
 - **An estimated cost.** Prices change, so a price table here would go stale; the Anthropic Console
   shows what was actually billed. Tokens in and out are on the dashboard.
 
