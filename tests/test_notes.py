@@ -227,3 +227,38 @@ def test_a_long_decision_is_cut_short():
     long = notes.Hit("p", "0002-long.md", "Long", "2026-12-04", "word " * 1000)
     text = notes.brief("p", "", [long], "q").text
     assert "(cut short)" in text and len(text) < notes.DECISION_CHARS + 200
+
+# Working out a question's project
+
+def test_a_named_project_is_found_however_it_is_spoken():
+    for text in ["the homelab backups", "my Home Lab", "home-lab stuff", "HOME_LAB"]:
+        assert notes.named("homelab", text), text
+    assert notes.named("home-lab", "the home lab")
+    assert not notes.named("lab", "collaborate on the laboratory")
+
+
+def test_words_keep_placeholders_whole_and_drop_common_and_short_ones():
+    assert notes.words("Why is <HOST-1> on 2026 so slow at the backups?") == {"host-1", "slow", "backups"}
+
+
+def test_infer_by_name_then_by_shared_words(store):
+    assert store.infer("what's next for homelab") == notes.Inference("homelab", "named")
+    assert store.infer("are the nightly backups to <HOST-1> working") == notes.Inference("homelab", "notes")
+    assert store.infer("does drip irrigation need a tank") == notes.Inference("garden", "notes")
+    assert store.infer("backups") == notes.Inference(None, "unclear")  # one word is too little
+    assert store.infer("what's the weather") == notes.Inference(None, "unclear")
+
+
+def test_superseded_decisions_do_not_count(store):
+    assert store.infer("anything weekly") == notes.Inference(None, "unclear")
+
+
+def test_close_projects_are_ambiguous(store):
+    assert store.infer("homelab or garden") == notes.Inference(None, "ambiguous", ["garden", "homelab"])
+    # Both share backups and <HOST-7>; homelab shares nightly too, but 5 against 3 is close
+    with open(os.path.join(store.root, "projects/garden/state.md"), "w") as f:
+        f.write("Pump backups are on <HOST-7>.")
+    with open(os.path.join(store.root, "projects/homelab/state.md"), "w") as f:
+        f.write("Nightly backups go to <HOST-7>.")
+    assert store.infer("nightly backups on <HOST-7>") == notes.Inference(None, "ambiguous", ["homelab", "garden"])
+    assert store.infer("nightly backups to <HOST-1> on <HOST-7>").project == "homelab"  # 7 against 3 isn't

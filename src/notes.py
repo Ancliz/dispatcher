@@ -10,7 +10,7 @@ in the dispatcher's data folder is built from them, and rebuilt whenever they ch
 
 import logging, os, re, sqlite3, stat, subprocess, time
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import cast
 
@@ -80,6 +80,22 @@ HOOK = """\
 exec {python} {dispatcher} notes check --staged"""
 
 
+# A runner-up sharing at least this share of the best project's words makes a question ambiguous
+CLOSE = 0.6
+
+# The most projects to ask about when a question is ambiguous
+MOST_CANDIDATES = 3
+
+
+@dataclass(frozen=True)
+class Inference:
+    """What infer() made of a question: its project, or None and why (unclear, or ambiguous between
+    `candidates`)."""
+    project: str | None
+    why: str  # named, notes, unclear or ambiguous
+    candidates: list[str] = field(default_factory=lambda: [])
+
+
 class NotesError(Exception):
     """A note couldn't be read, or isn't as described in the module docstring. Safe to log: it never
     contains a note's text."""
@@ -145,6 +161,26 @@ def parse_decision(project: str, name: str, text: str) -> Decision:
     return Decision(project, name, title, decided, str(status), superseded_by, body)
 
 
+# A placeholder such as <HOST-1>: one word when matching a question to a project
+PLACEHOLDER_WORD = re.compile(r"<([A-Z][A-Z0-9_]*-\d+)>")
+
+
+def words(text: str) -> set[str]:
+    """The words that say what `text` is about: placeholders whole, and other words of four letters
+    or more that aren't too common to mean anything, lowercased."""
+    found = {m.group(1).lower() for m in PLACEHOLDER_WORD.finditer(text)}
+    rest = PLACEHOLDER_WORD.sub(" ", text).lower()
+    return found | {w for w in WORD.findall(rest) if len(w) >= 4 and not w.isdigit() and w not in STOP_WORDS}
+
+
+def named(project: str, text: str) -> bool:
+    """Whether `text` names the project: its folder name as one word or split, so homelab, home lab,
+    home-lab and home_lab all name "homelab" or "home-lab"."""
+    joined = re.sub(r"[-_]", "", project)
+    tokens = [w.lower() for w in WORD.findall(text.replace("_", " "))]
+    return any("".join(tokens[i:i + n]) == joined for n in (1, 2, 3) for i in range(len(tokens) - n + 1))
+
+
 def search_query(text: str) -> str | None:
     """An FTS5 query matching any of the words in `text` but the most common, each quoted so nothing in
     it is read as query syntax. None if there are no words left."""
@@ -158,7 +194,7 @@ class Notes:
     def __init__(self, root: str, index_path: str):
         self.root = root
         self.index_path = index_path
-        self.signature: str | None = None
+        self.vocabularies: tuple[str, dict[str, set[str]]] | None = None  # (signature, words by project)
 
     @property
     def projects_dir(self) -> str:
@@ -215,16 +251,56 @@ class Notes:
         return found
 
     def current_signature(self) -> str:
-        """Changes whenever a decision file is added, removed or edited."""
+        """Changes whenever a state.md or decision file is added, removed or edited."""
         parts: list[str] = []
         for project in self.projects():
-            for name in self.decision_files(project):
+            paths = [os.path.join(project, "state.md"), *(os.path.join(project, "decisions", n) for n in self.decision_files(project))]
+            for path in paths:
                 try:
-                    st = os.stat(os.path.join(self.projects_dir, project, "decisions", name))
+                    st = os.stat(os.path.join(self.projects_dir, path))
                 except OSError:
                     continue
-                parts.append(f"{project}/{name}:{st.st_mtime_ns}:{st.st_size}")
+                parts.append(f"{path}:{st.st_mtime_ns}:{st.st_size}")
         return "\n".join(parts)
+
+    def vocabulary(self) -> dict[str, set[str]]:
+        """Each project's words (see words()), from its state.md and accepted decisions. Read again
+        only when a note changes."""
+        signature = self.current_signature()
+        if self.vocabularies is not None and self.vocabularies[0] == signature:
+            return self.vocabularies[1]
+        found: dict[str, set[str]] = {}
+        for project in self.projects():
+            text = [self.state(project), *(d.body for d in self.decisions(project) if d.status == "accepted")]
+            found[project] = words("\n".join(text))
+        self.vocabularies = (signature, found)
+        return found
+
+    def infer(self, text: str) -> Inference:
+        """Which project a question seems to be about. A project named in the question wins. Otherwise
+        the project sharing the most words with the question (a placeholder counts twice: it's
+        specific), if it shares at least two. When two or more projects are named, or the runner-up
+        shares at least CLOSE as much, it's ambiguous: no project, and the candidates to ask about,
+        best first. `text` should be redacted, like the notes."""
+        named_here = [p for p in self.projects() if named(p, text)]
+        if len(named_here) == 1:
+            return Inference(named_here[0], "named")
+        if len(named_here) > 1:
+            return Inference(None, "ambiguous", named_here[:MOST_CANDIDATES])
+        asked = words(text)
+        scores: list[tuple[int, str]] = []
+        for project, vocabulary in self.vocabulary().items():
+            shared = asked & vocabulary
+            score = sum(2 if PLACEHOLDER_WORD.fullmatch(f"<{w.upper()}>") else 1 for w in shared)
+            if score >= 2:
+                scores.append((score, project))
+        scores.sort(key=lambda pair: (-pair[0], pair[1]))
+        if not scores:
+            return Inference(None, "unclear")
+        close = [project for score, project in scores if score >= scores[0][0] * CLOSE]
+        if len(close) > 1:
+            return Inference(None, "ambiguous", close[:MOST_CANDIDATES])
+        return Inference(scores[0][1], "notes")
 
     def index(self) -> sqlite3.Connection:
         """The index, rebuilt first if any decision changed since it was built. Raises NotesError if a
