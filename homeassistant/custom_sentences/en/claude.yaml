@@ -1,0 +1,49 @@
+# Copy to custom_sentences/en/ in Home Assistant's config folder. With "Prefer handling commands
+# locally" on in the voice assistant, these match before the language model sees anything.
+# The answers come from the dispatcher; the intent scripts are in packages/claude.yaml.
+language: "en"
+intents:
+  ClaudeAsk:
+    data:
+      - sentences:
+          - "ask <claude> [to|about] {request}"
+  ClaudeThink:
+    data:
+      - sentences:
+          - "ask <claude> to think (about|through|over) {request}"
+          - "(have|get) <claude> [to] think (about|through|over) {request}"
+  ClaudeLatest:
+    data:
+      - sentences:
+          - "what did <claude> (say|answer|reply)"
+          - "what was <claude>'s answer"
+          - "(repeat|read me|tell me) <claude>'s answer"
+  ClaudeApprove:
+    data:
+      - sentences:
+          - "send it anyway"
+          - "send it to <claude> anyway"
+  ClaudeCancel:
+    data:
+      - sentences:
+          - "cancel that"
+          - "cancel [the|my] <claude> (question|request|job)"
+          - "never mind <claude>"
+  ClaudeUpdates:
+    data:
+      - sentences:
+          - "send [<claude>'s] (updates|answers) to {target}"
+          - "(play|put) <claude>'s (updates|answers) on {target}"
+  ClaudeFollow:
+    data:
+      - sentences:
+          - "follow me"
+          - "[send] <claude>'s (updates|answers) [to] wherever i am"
+lists:
+  request:
+    wildcard: true
+  target:
+    wildcard: true
+expansion_rules:
+  # How speech-to-text tends to hear the name
+  claude: "(claude|claud|clyde)"

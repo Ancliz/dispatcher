@@ -11,7 +11,7 @@ from aiohttp import web
 
 import announce, claude, gateway, ha, jobs, logsetup
 
-VERSION = "0.0.7"
+VERSION = "0.0.8"
 
 # Spoken when a job fails; the error itself is in the job, for reading
 FAILED = "Sorry, I couldn't get an answer to that."
@@ -26,6 +26,20 @@ def reject(reason, status=400):
     """Refuse a job. The reason is logged, but never the request text, which isn't redacted yet."""
     log.info("rejected a job: %s", reason, extra={"event": "rejected", "reason": reason})
     return web.json_response({"error": reason}, status=status)
+
+
+async def json_body(request):
+    """The request's JSON object, or None if it isn't one."""
+    try:
+        body = json.loads(await request.read())
+    except ValueError:
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def spoken_list(items):
+    """"a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
 
 
 class AnnounceError(Exception):
@@ -203,14 +217,21 @@ class Dispatcher:
         except announce.TargetsError:
             return  # logged by the router
         options = self.router.options()
+        entity = self.args.override_entity
         try:
-            await self.home.call("input_select", "set_options", {"entity_id": self.args.override_entity, "options": options})
+            await self.home.call("input_select", "set_options", {"entity_id": entity, "options": options})
+            # Home Assistant resets the select to Follow me when it restarts, so put back the last choice
+            assert self.jobs is not None
+            remembered = self.jobs.recall("override")
+            if remembered in options and remembered != announce.FOLLOW_ME and await self.home.state(entity) == announce.FOLLOW_ME:
+                await self.home.call("input_select", "select_option", {"entity_id": entity, "option": remembered})
+                log.info("put back the override: updates go to %s", remembered,
+                         extra={"event": "override_restored", "option": remembered})
         except ha.HomeAssistantError as err:
-            log.warning("couldn't set the options of %s: %s", self.args.override_entity, err,
+            log.warning("couldn't set the options of %s: %s", entity, err,
                         extra={"event": "options_failed", "reason": str(err)})
             return
-        log.info("set %d option(s) on %s", len(options), self.args.override_entity,
-                 extra={"event": "options_set", "options": len(options)})
+        log.info("set %d option(s) on %s", len(options), entity, extra={"event": "options_set", "options": len(options)})
 
     async def ready(self):
         """Home Assistant is connected and has finished starting."""
@@ -228,6 +249,136 @@ class Dispatcher:
             log.debug("last spoken to %s again", satellite)
         self.jobs.remember("last_satellite", satellite)
 
+    def changed(self, entity, state):
+        """A watched entity changed: the override, set by voice or in Home Assistant."""
+        assert self.jobs is not None
+        if entity != self.args.override_entity or state in ("unknown", "unavailable"):
+            return
+        if self.jobs.recall("override") != state:
+            log.info("updates now go to %s", state, extra={"event": "override", "option": state})
+        self.jobs.remember("override", state)
+
+    async def choose(self, target):
+        """Set the override from a spoken target, matched loosely. Returns the option chosen. Raises
+        AnnounceError if nothing matches (404) or it can't be set."""
+        if self.home is None:
+            raise AnnounceError("set HA_URL and HA_TOKEN to change where updates go")
+        try:
+            self.router.load()
+        except announce.TargetsError as err:
+            raise AnnounceError(str(err)) from None
+        option = self.router.option(target)
+        if option is None:
+            # The target is whatever was heard, so it isn't logged
+            log.info("no sink or area matches the override asked for", extra={"event": "unknown_target"})
+            raise AnnounceError("that isn't a sink, alias or area in targets.yaml", status=404)
+        try:
+            await self.home.call("input_select", "select_option", {"entity_id": self.args.override_entity, "option": option})
+        except ha.HomeAssistantError as err:
+            log.warning("couldn't set the override: %s", err, extra={"event": "override_failed", "reason": str(err)})
+            raise AnnounceError(str(err), status=502) from None
+        self.changed(self.args.override_entity, option)
+        return option
+
+    async def override(self, request):
+        """Send updates to one place, or back to wherever you are: {"target": "the lounge"} or
+        {"target": "Follow me"}. The answer says which option was chosen."""
+        body = await json_body(request)
+        target = body.get("target") if body else None
+        if not isinstance(target, str) or not target.strip():
+            return web.json_response({"error": "'target' must be a non-empty string"}, status=400)
+        try:
+            option = await self.choose(target.strip())
+        except AnnounceError as err:
+            return web.json_response({"error": str(err)}, status=err.status)
+        return web.json_response({"option": option, "follow": option == announce.FOLLOW_ME})
+
+    async def voice(self, request):
+        """What Home Assistant's voice commands call. Always answers 200 with {"speech": ...}, the
+        sentence to say, because Home Assistant's rest_command can't read the body of an error.
+        {"action": "ask", "request": ..., "think": false}, "latest", "approve", "cancel",
+        {"action": "updates", "target": ...} and "follow"."""
+        body = await json_body(request)
+        action = body.get("action") if body else None
+        handlers = {"ask": self.voice_ask, "latest": self.voice_latest, "approve": self.voice_approve,
+                    "cancel": self.voice_cancel, "updates": self.voice_updates, "follow": self.voice_follow}
+        if action not in handlers:
+            return web.json_response({"error": f"'action' must be one of {', '.join(handlers)}"}, status=400)
+        assert body is not None
+        return web.json_response({"speech": await handlers[action](body)})
+
+    async def voice_ask(self, body):
+        text, think = body.get("request"), body.get("think") is True
+        if not isinstance(text, str) or not text.strip():
+            return "I didn't catch the question."
+        assert self.jobs is not None
+        try:
+            _, held = self.jobs.add("think" if think else "quick", text.strip())
+        except gateway.GatewayError:
+            return "I can't ask Claude right now: the privacy check isn't working, so nothing was sent."
+        except ValueError:
+            return "Sorry, I couldn't queue that for Claude."
+        if held:
+            return (f"That mentions {spoken_list(held)}, so I've held it. "
+                    "Say send it anyway to send it, or cancel that.")
+        return ("Okay, Claude will think it over" if think else "Okay, I've asked Claude") + ". I'll tell you when it answers."
+
+    async def voice_latest(self, body):
+        assert self.jobs is not None
+        done = self.jobs.latest("done")
+        newest = self.jobs.latest()
+        before = ""
+        if newest and (done is None or newest["id"] > done["id"]):
+            before = {"held": "Your last question is waiting for you to say send it anyway. ",
+                      "queued": "Claude hasn't started on your last question yet. ",
+                      "running": "Claude is still working on your last question. ",
+                      "failed": "Claude couldn't answer your last question. "}.get(newest["status"], "")
+        if done is None:
+            return before + ("" if before else "Claude hasn't answered anything yet.")
+        answer = (done["say"] or done["result"] or "").strip()[:LONGEST]
+        return before + ("Before that, Claude said: " if before else "") + answer
+
+    async def voice_approve(self, body):
+        assert self.jobs is not None
+        try:
+            self.jobs.approve(self.target_latest("held"))
+        except (jobs.NotFound, jobs.Conflict):
+            return "There's nothing waiting to be sent."
+        return "Okay, I've sent it to Claude."
+
+    async def voice_cancel(self, body):
+        assert self.jobs is not None
+        try:
+            await self.jobs.cancel(self.target_latest("queued", "held", "running"))
+        except (jobs.NotFound, jobs.Conflict):
+            return "There's nothing for Claude to cancel."
+        return "Okay, I've cancelled it."
+
+    async def voice_updates(self, body):
+        target = body.get("target")
+        if not isinstance(target, str) or not target.strip():
+            return "Where should Claude's updates go?"
+        try:
+            option = await self.choose(target.strip())
+        except AnnounceError as err:
+            if err.status == 404:
+                return f"I don't know a speaker or room called {target.strip()}."
+            return "Sorry, I couldn't change where Claude's updates go."
+        if option == announce.FOLLOW_ME:
+            return "Okay, Claude's updates will follow you."
+        return f"Okay, Claude's updates will go to {option}."
+
+    async def voice_follow(self, body):
+        return await self.voice_updates({"target": announce.FOLLOW_ME})
+
+    def target_latest(self, *statuses):
+        """The id of the newest job with one of `statuses`. Raises jobs.NotFound if there's none."""
+        assert self.jobs is not None
+        job = self.jobs.latest(*statuses)
+        if job is None:
+            raise jobs.NotFound("no such job")
+        return job["id"]
+
     async def keep_watching(self):
         """Follow Home Assistant for as long as the service runs. Reconnects after 5 s, backing off to a
         minute while it keeps failing. A problem is logged when it changes, not on every retry."""
@@ -237,7 +388,7 @@ class Dispatcher:
             began = time.monotonic()
             reason = "the connection ended"
             try:
-                await self.home.watch(self.ready, self.heard)
+                await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity]), self.changed)
             except ha.HomeAssistantError as err:
                 reason = str(err)
             was = self.ha_connected
@@ -573,6 +724,8 @@ def main():
     app.router.add_post(r"/jobs/{id:\d+|latest}/approve", dispatcher.approve_job)
     app.router.add_post(r"/jobs/{id:\d+|latest}/cancel", dispatcher.cancel_job)
     app.router.add_post("/announce", dispatcher.announce_request)
+    app.router.add_post("/override", dispatcher.override)
+    app.router.add_post("/voice", dispatcher.voice)
     app.on_startup.append(dispatcher.start)
     app.on_cleanup.append(dispatcher.stop)
     log.info("dispatcher %s listening on %s:%d", VERSION, args.host, args.port)

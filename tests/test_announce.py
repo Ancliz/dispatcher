@@ -96,6 +96,16 @@ def test_unquoted_times_in_yaml(tmp_path):
     assert (r.targets.quiet.start, r.targets.quiet.end) == (clock(22, 0), clock(7, 30))
 
 
+def test_spoken_targets_become_options(tmp_path):
+    r = router(tmp_path)
+    assert r.option("the big speaker") == "Den speaker"  # an alias: its sink's name
+    assert r.option("porch-speaker") == "Porch speaker"
+    assert r.option("den") == "Den"  # an area, spelled as the options spell it
+    assert r.option("STUDY") == "Study"
+    assert r.option("follow me") == "Follow me"
+    assert r.option("Garage") is None
+
+
 def test_options_list_every_sink_and_area_once(tmp_path):
     assert router(tmp_path).options() == ["Follow me", "Study satellite", "Den satellite", "Den speaker",
                                           "Porch speaker", "Phone", "Phone notification", "Den", "Study"]
@@ -177,8 +187,18 @@ class FakeHA:
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
         if self.fail:
             return web.Response(status=self.fail, text="Service not found.")
-        self.calls.append((request.match_info["domain"], request.match_info["service"], await request.json()))
+        domain, service, data = request.match_info["domain"], request.match_info["service"], await request.json()
+        self.calls.append((domain, service, data))
+        if (domain, service) == ("input_select", "select_option"):
+            await self.change(data["entity_id"], data["option"])
         return web.json_response([])
+
+    async def change(self, entity_id, state):
+        """Set a state and tell watchers, as Home Assistant does."""
+        old = self.states.get(entity_id)
+        self.states[entity_id] = state
+        await self.push(1, {"event_type": "state_changed", "data": {
+            "entity_id": entity_id, "old_state": {"state": old}, "new_state": {"state": state}}})
 
     async def state(self, request):
         entity_id = request.match_info["entity_id"]
@@ -467,3 +487,137 @@ def test_metrics_show_announcing(tmp_path):
     connected, broken = run_dispatcher(tmp_path, body)
     assert "dispatcher_ha_connected 1" in connected and "dispatcher_targets_ready 1" in connected
     assert "dispatcher_targets_ready 0" in broken
+
+
+def override(d, target):
+    class Request:
+        async def read(self):
+            return json.dumps({"target": target}).encode()
+    return d.override(Request())
+
+
+def test_override_by_voice(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        alias, area, back, unknown = [await override(d, t) for t in ("the big speaker", "study", "follow me", "Garage")]
+        return [(r.status, json.loads(r.body)) for r in (alias, area, back, unknown)], fake.calls
+
+    responses, calls = run_dispatcher(tmp_path, body, states={"input_select.claude_updates_to": "Follow me"})
+    assert responses[0] == (200, {"option": "Den speaker", "follow": False})
+    assert responses[1] == (200, {"option": "Study", "follow": False})
+    assert responses[2] == (200, {"option": "Follow me", "follow": True})
+    assert responses[3][0] == 404
+    selected = [c[2]["option"] for c in calls if c[1] == "select_option"]
+    assert selected == ["Den speaker", "Study", "Follow me"]
+
+
+def test_a_choice_made_in_home_assistant_is_remembered(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        await fake.change("input_select.claude_updates_to", "Porch speaker")
+        await until(lambda: d.jobs.recall("override") == "Porch speaker")
+        await fake.change("input_select.claude_updates_to", "unavailable")
+        await asyncio.sleep(0.1)
+        return d.jobs.recall("override")
+
+    assert run_dispatcher(tmp_path, body, states={"input_select.claude_updates_to": "Follow me"}) == "Porch speaker"
+
+
+def test_the_override_is_put_back_after_home_assistant_restarts(tmp_path):
+    async def first(d, fake):
+        await until(lambda: d.ha_connected)
+        await override(d, "porch speaker")
+    run_dispatcher(tmp_path, first, states={"input_select.claude_updates_to": "Follow me"})
+
+    # Home Assistant restarted meanwhile, so the select is back on its first option
+    async def second(d, fake):
+        await until(lambda: fake.states["input_select.claude_updates_to"] == "Porch speaker")
+        return [c[1] for c in fake.calls]
+    (tmp_path / "private" / "terms.yaml").unlink()
+    (tmp_path / "private").rmdir()
+    assert run_dispatcher(tmp_path, second, states={"input_select.claude_updates_to": "Follow me"}) == ["set_options", "select_option"]
+
+# Voice commands
+
+async def slow_kind(request):
+    await asyncio.sleep(30)
+    return ""
+
+def say(d, **body):
+    """What /voice answers for this body: the speech, or the status if it isn't 200."""
+    class Request:
+        async def read(self):
+            return json.dumps(body).encode()
+
+    async def call():
+        r = await d.voice(Request())
+        return json.loads(r.body)["speech"] if r.status == 200 else r.status
+    return call()
+
+
+def test_voice_asking_and_holding(tmp_path):
+    async def body(d, fake):
+        quick = await say(d, action="ask", request="why is the sky blue")
+        think = await say(d, action="ask", request="plan my week", think=True)
+        (tmp_path / "private" / "terms.yaml").write_text("architecture: [Zigbee2MQTT, Proxmox]")
+        os.utime(tmp_path / "private" / "terms.yaml", (1, 1))
+        held = await say(d, action="ask", request="why do zigbee2mqtt and proxmox fight")
+        empty = await say(d, action="ask", request=" ")
+        approved = await say(d, action="approve")
+        again = await say(d, action="approve")
+        return quick, think, held, empty, approved, again
+
+    quick, think, held, empty, approved, again = run_dispatcher(tmp_path, body)
+    assert quick == "Okay, I've asked Claude. I'll tell you when it answers."
+    assert think == "Okay, Claude will think it over. I'll tell you when it answers."
+    assert held == ("That mentions Zigbee2MQTT and Proxmox, so I've held it. "
+                    "Say send it anyway to send it, or cancel that.")
+    assert empty == "I didn't catch the question."
+    assert approved == "Okay, I've sent it to Claude."
+    assert again == "There's nothing waiting to be sent."
+
+
+def test_voice_cancelling(tmp_path):
+    async def body(d, fake):
+        nothing = await say(d, action="cancel")
+        d.jobs.kinds["slow"] = jobs.Kind(slow_kind)
+        job_id, _ = d.jobs.add("slow", "x")
+        await until(lambda: d.jobs.get(job_id)["status"] == "running")
+        cancelled = await say(d, action="cancel")
+        return nothing, cancelled, d.jobs.get(job_id)["status"]
+
+    assert run_dispatcher(tmp_path, body) == ("There's nothing for Claude to cancel.", "Okay, I've cancelled it.", "cancelled")
+
+
+def test_voice_what_did_claude_say(tmp_path):
+    async def body(d, fake):
+        before = await say(d, action="latest")
+        job_id, _ = d.jobs.add("echo", "the answer")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        answer = await say(d, action="latest")
+        d.jobs.kinds["slow"] = jobs.Kind(slow_kind)
+        slow, _ = d.jobs.add("slow", "x")
+        await until(lambda: d.jobs.get(slow)["status"] == "running")
+        busy = await say(d, action="latest")
+        await d.jobs.cancel(slow)
+        return before, answer, busy
+
+    before, answer, busy = run_dispatcher(tmp_path, body)
+    assert before == "Claude hasn't answered anything yet."
+    assert answer == "the answer"
+    assert busy == "Claude is still working on your last question. Before that, Claude said: the answer"
+
+
+def test_voice_choosing_where_updates_go(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        return [await say(d, action="updates", target=t) for t in ("the big speaker", "the den", "Garage")] + \
+               [await say(d, action="follow"), await say(d, action="dance")]
+
+    assert run_dispatcher(tmp_path, body, states={"input_select.claude_updates_to": "Follow me"}) == [
+        "Okay, Claude's updates will go to Den speaker.",
+        "Okay, Claude's updates will go to Den.",
+        "I don't know a speaker or room called Garage.",
+        "Okay, Claude's updates will follow you.",
+        400
+    ]

@@ -1,0 +1,176 @@
+# Asking Claude by voice through the dispatcher. Copy to packages/ in Home Assistant's config folder
+# (see the README), and add the dispatcher's address to secrets.yaml:
+#   dispatcher_voice_url: http://<the dispatcher's host>:11437/voice
+# The dispatcher decides what to say; these only pass the command on and speak its answer.
+
+input_select:
+  # Where Claude's answers go. The dispatcher fills in every sink and area from targets.yaml
+  claude_updates_to:
+    name: Claude updates to
+    icon: mdi:speaker-wireless
+    options:
+      - Follow me
+
+rest_command:
+  dispatcher_voice:
+    url: !secret dispatcher_voice_url
+    method: post
+    content_type: application/json
+    payload: "{{ body | to_json }}"
+    timeout: 10
+
+script:
+  claude_voice:
+    alias: Claude voice command
+    description: Passes a voice command to the dispatcher and returns the sentence to say. Used by the other Claude scripts and intents.
+    icon: mdi:robot-outline
+    mode: parallel
+    fields:
+      body:
+        description: The command for the dispatcher's /voice endpoint, such as {"action":"latest"}.
+        required: true
+        selector:
+          object:
+    sequence:
+      - action: rest_command.dispatcher_voice
+        data:
+          body: "{{ body }}"
+        response_variable: reply
+        continue_on_error: true
+      - variables:
+          result:
+            speech: >-
+              {{ reply.content.speech if reply is defined and reply.status == 200 and reply.content is mapping
+                 else "Sorry, I couldn't reach Claude's dispatcher." }}
+      - stop: Done
+        response_variable: result
+
+  # For the local language model: expose this one to Assist (Settings → Voice assistants → Expose)
+  ask_claude:
+    alias: Ask Claude
+    description: >-
+      Hands a question to Claude, a more capable assistant outside the house, for technical,
+      research or planning questions too involved to answer well yourself. Claude answers in a
+      minute or two, and the answer is spoken wherever the user is, so don't wait for it: tell
+      the user what this returns. Not for controlling devices, timers or simple facts.
+    icon: mdi:robot
+    mode: parallel
+    fields:
+      request:
+        description: The user's question in full, in their own words.
+        required: true
+        selector:
+          text:
+            multiline: true
+      think:
+        description: True for a hard question that needs careful thought or planning, which is slower. Otherwise false.
+        selector:
+          boolean:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: ask
+            request: "{{ request }}"
+            think: "{{ think | default(false) | bool }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  # For the local language model too: expose it to Assist
+  claude_answer:
+    alias: Claude's last answer
+    description: Gets the last answer Claude gave, to repeat it when the user asks what Claude said.
+    icon: mdi:robot
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: latest
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+intent_script:
+  ClaudeAsk:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: ask
+            request: "{{ request }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeThink:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: ask
+            request: "{{ request }}"
+            think: true
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeLatest:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: latest
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeApprove:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: approve
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeCancel:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: cancel
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeUpdates:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: updates
+            target: "{{ target }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"
+  ClaudeFollow:
+    action:
+      - action: script.claude_voice
+        data:
+          body:
+            action: follow
+        response_variable: result
+      - stop: Done
+        response_variable: result
+    speech:
+      text: "{{ action_response.speech }}"

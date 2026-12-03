@@ -231,12 +231,14 @@ class Client:
         value = cast(Json, body).get("state") if isinstance(body, dict) else None
         return value if isinstance(value, str) else None
 
-    async def watch(self, on_ready: Callable[[], Awaitable[None]], on_wake: Callable[[str], None]) -> None:
+    async def watch(self, on_ready: Callable[[], Awaitable[None]], on_wake: Callable[[str], None],
+                    watched: frozenset[str] = frozenset(), on_change: Callable[[str, str], None] | None = None) -> None:
         """Follow Home Assistant until the connection drops, then raise HomeAssistantError.
 
         `on_ready` is awaited once Home Assistant has finished starting (straight away if it already
         has), so services called from it exist. `on_wake` gets the entity id of each satellite that
-        starts processing a command: any command, not only those for the dispatcher."""
+        starts processing a command: any command, not only those for the dispatcher. `on_change` gets
+        the entity id and new state of each entity in `watched` whose state changes."""
         try:
             # The heartbeat notices a connection that died without closing
             async with self.session.ws_connect(websocket_url(self.url), heartbeat=30,
@@ -252,14 +254,15 @@ class Client:
                     # Home Assistant may send several messages as one JSON list
                     for item in cast("list[object]", data) if isinstance(data, list) else [data]:
                         if isinstance(item, dict):
-                            await self.handle(cast(Json, item), on_ready, on_wake)
+                            await self.handle(cast(Json, item), on_ready, on_wake, watched, on_change)
         except HomeAssistantError:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError, TypeError) as err:
             raise HomeAssistantError(f"lost Home Assistant: {type(err).__name__}: {err}") from None
         raise HomeAssistantError("Home Assistant closed the connection")
 
-    async def handle(self, message: Json, on_ready: Callable[[], Awaitable[None]], on_wake: Callable[[str], None]) -> None:
+    async def handle(self, message: Json, on_ready: Callable[[], Awaitable[None]], on_wake: Callable[[str], None],
+                     watched: frozenset[str] = frozenset(), on_change: Callable[[str, str], None] | None = None) -> None:
         n, kind = message.get("id"), message.get("type")
         if kind == "result" and not message.get("success"):
             error = cast(Json, message.get("error") or {})
@@ -276,8 +279,13 @@ class Client:
             event = cast(Json, message.get("event") or {})
             data = cast(Json, event.get("data") or {})
             entity_id = data.get("entity_id")
-            if not isinstance(entity_id, str) or not entity_id.startswith("assist_satellite."):
+            if not isinstance(entity_id, str):
                 return
             new, old = cast(Json, data.get("new_state") or {}), cast(Json, data.get("old_state") or {})
+            state = new.get("state")
+            if entity_id in watched and on_change is not None and isinstance(state, str) and state != old.get("state"):
+                on_change(entity_id, state)
+            if not entity_id.startswith("assist_satellite."):
+                return
             if new.get("state") == "processing" and old.get("state") != "processing":
                 on_wake(entity_id)

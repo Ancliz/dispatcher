@@ -5,9 +5,8 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.7. It queues questions, redacts them, holds those that mention your architecture, asks
-Claude, and speaks a short answer on the speaker nearest you. Home Assistant config for asking by
-voice comes next.
+Version 0.0.8. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 
 ## Setting up
 
@@ -130,6 +129,61 @@ It answers `{"sink": ..., "reason": ...}`, where the reason is `override`, `area
 It answers 404 for an unknown sink, 503 if announcing isn't set up or `targets.yaml` is wrong, and
 502 if Home Assistant refused or couldn't be reached. An announcement that fails isn't tried again.
 
+## Asking by voice
+
+[homeassistant/](homeassistant/) has the Home Assistant side: a package with the override dropdown,
+one REST command, scripts and intent scripts, and the sentences. The dispatcher decides what to say;
+Home Assistant only passes each command on and speaks the answer.
+
+1. Add the dispatcher's address to Home Assistant's `secrets.yaml`:
+   ```yaml
+   dispatcher_voice_url: http://<the dispatcher's host>:11437/voice
+   ```
+2. Copy [homeassistant/packages/claude.yaml](homeassistant/packages/claude.yaml) to `packages/` in
+   Home Assistant's config folder, and load packages from `configuration.yaml` if you don't already:
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+   The package defines `input_select.claude_updates_to`. If you made one in the UI, delete it first,
+   or the YAML one gets a `_2` suffix.
+3. Copy [homeassistant/custom_sentences/en/claude.yaml](homeassistant/custom_sentences/en/claude.yaml)
+   to `custom_sentences/en/` in the config folder.
+4. Restart Home Assistant.
+5. In Settings → Voice assistants, turn on **Prefer handling commands locally** for your assistant,
+   so these sentences match before the language model sees them. To let the language model hand
+   questions to Claude by itself, expose `script.ask_claude` and `script.claude_answer` on the
+   Expose tab.
+
+| Say | Does |
+| --- | --- |
+| "Ask Claude {question}" | Asks the quick model, and says it's asked, or that it's held and why |
+| "Ask Claude to think about {question}" | Asks the bigger model |
+| "What did Claude say?" | Repeats the last answer, and says if a newer question is still waiting |
+| "Send it anyway" | Sends the newest held question |
+| "Cancel that" | Cancels the newest question that hasn't finished |
+| "Send updates to {sink or room}" | Sets the override; "the" in front is fine |
+| "Follow me" | Clears the override |
+
+"Claude" is also matched as "Claud" and "Clyde", which speech-to-text tends to hear. If the
+dispatcher can't be reached, the assistant says so.
+
+The override is remembered: Home Assistant puts a YAML dropdown back to its first option when it
+restarts, so the dispatcher sets it back to the last choice once it has filled the options again.
+A choice made in Home Assistant's UI counts too.
+
+`POST /voice` is what the scripts call. It always answers 200 with `{"speech": ...}`, because
+Home Assistant's REST command can't read the body of an error answer:
+
+```sh
+curl -X POST localhost:11437/voice -d '{"action": "ask", "request": "why is my NAS loud", "think": false}'
+curl -X POST localhost:11437/voice -d '{"action": "latest"}'     # also approve, cancel and follow
+curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the lounge"}'
+```
+
+`POST /override {"target": ...}` sets the override for anything else, with the same loose
+matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
+
 ## Redaction
 
 Nothing that identifies the home leaves this machine. Before anything is sent, the gateway:
@@ -245,6 +299,10 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `targets_error` | error | `reason`; nothing can be announced until it's fixed. Logged once per new problem |
 | `options_set` | info | `options`: the override's options were filled from `targets.yaml` |
 | `options_failed` | warning | `reason`; usually the override's input_select doesn't exist |
+| `override` | info | `option`: where updates go now, whether set by voice or in Home Assistant |
+| `override_restored` | info | `option`: put back after Home Assistant reset the dropdown |
+| `override_failed` | warning | `reason`: the dropdown couldn't be set |
+| `unknown_target` | info | No sink or area matched a spoken target; what was heard isn't logged |
 | `ha_connected` | info | Following Home Assistant over the websocket |
 | `ha_starting` | info | Connected while Home Assistant is still starting; the options are set once it has |
 | `ha_lost` | warning | `reason`; reconnecting, backing off from 5 s to a minute. Logged when the problem changes |
@@ -284,6 +342,8 @@ Left out on purpose:
 - **The satellite last spoken to, and when.** That records where you are in the house, not how the
   service is doing; `heard` events have it if you ever need to debug tracking.
 - **The override's current setting.** Home Assistant already shows it.
+- **Voice commands by action.** Each command logs what it did (`queued`, `held`, `approved`,
+  `cancelled`, `override`), and the dashboard already counts those.
 - **An estimated cost.** Prices change, so a price table here would go stale; the Anthropic Console
   shows what was actually billed. Tokens in and out are on the dashboard.
 
@@ -295,6 +355,7 @@ Left out on purpose:
 | `tests/` | pytest tests, with made-up data only |
 | `config/` | Log configs, and the example term list and targets |
 | `grafana/` | The dashboard |
+| `homeassistant/` | The Home Assistant package and sentences for asking by voice |
 | `data/` | Jobs, private files and logs; never committed |
 
 ```sh

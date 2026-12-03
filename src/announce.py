@@ -13,7 +13,7 @@ During quiet hours anything that would make a sound goes to the quiet sink inste
 phone notification.
 """
 
-import logging, os
+import logging, os, re
 from dataclasses import dataclass, field
 from datetime import time
 from typing import cast
@@ -246,6 +246,20 @@ class Router:
             if same(area) == key:
                 return targets.sink(sink_name)
         return next((s for s in targets.sinks if s.area and same(s.area) == key), None)
+
+    def option(self, name: str) -> str | None:
+        """The override option a spoken target means: Follow me, a sink's name (also for its aliases)
+        or an area, spelled as options() lists it. A leading "the" is ignored if nothing matches with
+        it ("the lounge"). None if it's none of these."""
+        for spoken in dict.fromkeys([name, re.sub(r"^\s*the\s+", "", name, flags=re.IGNORECASE)]):
+            key = same(spoken)
+            for sink in self.targets.sinks:
+                if key in [same(n) for n in (sink.name, *sink.aliases)]:
+                    return sink.name
+            found = next((option for option in self.options() if same(option) == key), None)
+            if found:
+                return found
+        return None
 
     def resolve(self, override: str | None, satellite: str | None, now: time) -> Choice:
         """Choose a sink, in the order the module describes. `override` is the input_select's option
