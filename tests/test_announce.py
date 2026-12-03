@@ -4,13 +4,15 @@
 
 import argparse, asyncio, json, os, time
 from datetime import time as clock
+from types import SimpleNamespace as NS
 
 import pytest
 import yaml
 from aiohttp import web
 
-import announce, ha, jobs
+import announce, homeassistant, jobs
 from dispatcher import Dispatcher
+from voice import ACKNOWLEDGEMENTS
 
 TOKEN = "fake-token"
 
@@ -159,6 +161,8 @@ def test_calls(tmp_path):
     t = router(tmp_path).targets
     assert announce.call(t.sink("Study satellite"), "hi", t.tts) == (
         "assist_satellite", "announce", {"entity_id": "assist_satellite.study", "message": "hi"})
+    assert announce.call(t.sink("Study satellite"), "hi", t.tts, chime=False) == (
+        "assist_satellite", "announce", {"entity_id": "assist_satellite.study", "message": "hi", "preannounce": False})
     assert announce.call(t.sink("Den speaker"), "a b&c", t.tts) == ("media_player", "play_media", {
         "entity_id": "media_player.den", "announce": True, "media_content_type": "music",
         "media_content_id": "media-source://tts/tts.chatterbox?message=a%20b%26c"})
@@ -263,19 +267,19 @@ async def until(condition, timeout=5.0):
 # The client
 
 def test_http_url():
-    assert ha.http_url("ws://ha.example:8123/api/websocket") == "http://ha.example:8123"
-    assert ha.http_url("https://ha.example/") == "https://ha.example"
+    assert homeassistant.http_url("ws://homeassistant.example:8123/api/websocket") == "http://homeassistant.example:8123"
+    assert homeassistant.http_url("https://homeassistant.example/") == "https://homeassistant.example"
 
 
 def test_client_calls_and_reads():
     async def main():
         fake = FakeHA(states={"input_select.x": "Den"})
-        client = ha.Client(await fake.start(), TOKEN)
+        client = homeassistant.Client(await fake.start(), TOKEN)
         try:
             await client.call("tts", "speak", {"message": "hi"})
             state, missing = await client.state("input_select.x"), await client.state("input_select.y")
             fake.fail = 400
-            with pytest.raises(ha.HomeAssistantError, match="HTTP 400: Service not found"):
+            with pytest.raises(homeassistant.HomeAssistantError, match="HTTP 400: Service not found"):
                 await client.call("notify", "nothing", {})
         finally:
             await client.close()
@@ -291,7 +295,7 @@ def test_watch_reports_satellites_that_start_processing():
     async def main():
         fake = FakeHA()
         # A short timeout, to show it only limits requests, not how long the websocket stays open
-        client = ha.Client(await fake.start(), TOKEN, timeout=0.5)
+        client = homeassistant.Client(await fake.start(), TOKEN, timeout=0.5)
         ready, heard = [], []
 
         async def on_ready():
@@ -307,7 +311,7 @@ def test_watch_reports_satellites_that_start_processing():
             await fake.wake("assist_satellite.study")
             await until(lambda: len(heard) == 2)
             await fake.stop()
-            with pytest.raises(ha.HomeAssistantError):
+            with pytest.raises(homeassistant.HomeAssistantError):
                 await asyncio.wait_for(task, 5)
         finally:
             task.cancel()
@@ -320,7 +324,7 @@ def test_watch_reports_satellites_that_start_processing():
 def test_watch_waits_for_home_assistant_to_start():
     async def main():
         fake = FakeHA(running=False)
-        client = ha.Client(await fake.start(), TOKEN)
+        client = homeassistant.Client(await fake.start(), TOKEN)
         ready = []
 
         async def on_ready():
@@ -381,7 +385,7 @@ def test_options_are_set_when_home_assistant_is_ready(tmp_path):
 
 def test_a_finished_job_is_spoken_where_you_last_were(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         await fake.wake("assist_satellite.den")
         await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.den")
         job_id, _ = d.jobs.add("echo", "the answer")
@@ -396,7 +400,7 @@ def test_a_finished_job_is_spoken_where_you_last_were(tmp_path):
 
 def test_the_last_satellite_survives_a_restart(tmp_path):
     async def first(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         await fake.wake("assist_satellite.study")
         await until(lambda: d.jobs.recall("last_satellite"))
     run_dispatcher(tmp_path, first)
@@ -406,7 +410,7 @@ def test_the_last_satellite_survives_a_restart(tmp_path):
 
 def test_a_failed_job_says_so(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         d.jobs.kinds["boom"] = jobs.Kind(boom, announce=True)
         job_id, _ = d.jobs.add("boom", "anything")
         await until(lambda: d.jobs.get(job_id)["announced"])
@@ -422,7 +426,7 @@ async def boom(request):
 
 def test_unannounced_kinds_stay_quiet(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         await until(lambda: fake.calls)  # set_options
         job_id, _ = d.jobs.add("redact", "hello")
         await until(lambda: d.jobs.get(job_id)["status"] == "done")
@@ -437,12 +441,12 @@ def post(d, body):
     class Request:
         async def read(self):
             return json.dumps(body).encode()
-    return d.announce_request(Request())
+    return d.announcer.announce_request(Request())
 
 
 def test_announce_endpoint(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         followed = await post(d, {"message": "dinner's ready"})
         asked = await post(d, {"message": "hi", "sink": "porch_speaker", "title": "x"})
         unknown = await post(d, {"message": "hi", "sink": "Garage"})
@@ -467,7 +471,7 @@ def test_announce_without_targets(tmp_path):
 
 def test_home_assistant_refusing_is_reported(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         fake.fail = 500
         r = await post(d, {"message": "hi"})
         return r.status
@@ -477,7 +481,7 @@ def test_home_assistant_refusing_is_reported(tmp_path):
 
 def test_metrics_show_announcing(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         connected = (await d.metrics(None)).text
         (tmp_path / "targets.yaml").write_text("sinks: nope")
         os.utime(tmp_path / "targets.yaml", (1, 1))
@@ -493,12 +497,12 @@ def override(d, target):
     class Request:
         async def read(self):
             return json.dumps({"target": target}).encode()
-    return d.override(Request())
+    return d.announcer.override(Request())
 
 
 def test_override_by_voice(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         alias, area, back, unknown = [await override(d, t) for t in ("the big speaker", "study", "follow me", "Garage")]
         return [(r.status, json.loads(r.body)) for r in (alias, area, back, unknown)], fake.calls
 
@@ -513,7 +517,7 @@ def test_override_by_voice(tmp_path):
 
 def test_a_choice_made_in_home_assistant_is_remembered(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         await fake.change("input_select.claude_updates_to", "Porch speaker")
         await until(lambda: d.jobs.recall("override") == "Porch speaker")
         await fake.change("input_select.claude_updates_to", "unavailable")
@@ -525,7 +529,7 @@ def test_a_choice_made_in_home_assistant_is_remembered(tmp_path):
 
 def test_the_override_is_put_back_after_home_assistant_restarts(tmp_path):
     async def first(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         await override(d, "porch speaker")
     run_dispatcher(tmp_path, first, states={"input_select.claude_updates_to": "Follow me"})
 
@@ -550,7 +554,7 @@ def say(d, **body):
             return json.dumps(body).encode()
 
     async def call():
-        r = await d.voice(Request())
+        r = await d.voice.handle(Request())
         return json.loads(r.body)["speech"] if r.status == 200 else r.status
     return call()
 
@@ -568,13 +572,92 @@ def test_voice_asking_and_holding(tmp_path):
         return quick, think, held, empty, approved, again
 
     quick, think, held, empty, approved, again = run_dispatcher(tmp_path, body)
-    assert quick == "Okay, I've asked Claude. I'll tell you when it answers."
+    assert quick in ACKNOWLEDGEMENTS
     assert think == "Okay, Claude will think it over. I'll tell you when it answers."
     assert held == ("That mentions Zigbee2MQTT and Proxmox, so I've held it. "
                     "Say send it anyway to send it, or cancel that.")
     assert empty == "I didn't catch the question."
     assert approved == "Okay, I've sent it to Claude."
     assert again == "There's nothing waiting to be sent."
+
+
+class HeldBackStream:
+    """Writes the spoken line, then holds back the rest of the answer until `finish` is set."""
+    def __init__(self, finish):
+        self.finish = finish
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def __aiter__(self):
+        yield NS(type="text", text="SAY: Because of the sea")
+        yield NS(type="text", text="ward wind.\n")
+        await self.finish.wait()
+        yield NS(type="text", text="\nThe full answer.")
+
+    async def get_final_message(self):
+        usage = NS(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+        return NS(content=[NS(type="text", text="SAY: Because of the seaward wind.\n\nThe full answer.")],
+                  stop_reason="end_turn", model="claude-haiku-5-5", usage=usage, stop_details=None)
+
+
+async def no_close():
+    pass
+
+
+def announcements(fake):
+    return [call for call in fake.calls if call[0] != "input_select"]
+
+
+def test_voice_says_on_it_then_the_spoken_line_once_the_satellite_has_finished(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.study")
+        finish = asyncio.Event()
+        d.claude.mode = "forward"
+        d.claude.client = NS(beta=NS(messages=NS(stream=lambda **request: HeldBackStream(finish))), close=no_close)
+        speech = await say(d, action="ask", request="why is the sky blue")
+        await fake.change("assist_satellite.study", "responding")  # saying "On it"
+        job_id = d.jobs.latest()["id"]
+        await until(lambda: job_id in d.announcer.followed)
+        await asyncio.sleep(0.1)
+        while_replying = announcements(fake)
+        await fake.change("assist_satellite.study", "idle")
+        await until(lambda: d.jobs.get(job_id)["announced"])
+        running = d.jobs.get(job_id)["status"]
+        finish.set()
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        await asyncio.sleep(0.1)
+        return speech, while_replying, running, d.jobs.get(job_id), announcements(fake)
+
+    speech, while_replying, running, job, said = run_dispatcher(tmp_path, body)
+    assert speech in ACKNOWLEDGEMENTS
+    assert while_replying == []  # didn't cut off the reply
+    assert running == "running"  # said before the rest of the answer was written
+    assert (job["result"], job["sink"]) == ("The full answer.", "Study satellite")
+    assert said == [("assist_satellite", "announce", {"entity_id": "assist_satellite.study",
+                                                      "message": "Because of the seaward wind.", "preannounce": False})]
+
+
+def test_voice_follows_up_a_failure_and_think_waits_for_the_whole_answer(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        d.jobs.kinds["quick"] = jobs.Kind(boom, announce=True)
+        speech = await say(d, action="ask", request="why is the sky blue")
+        job_id = d.jobs.latest()["id"]
+        await until(lambda: d.jobs.get(job_id)["announced"])
+        think = await say(d, action="ask", request="plan my week", think=True)
+        return speech, d.jobs.get(job_id)["sink"], announcements(fake), think, d.announcer.asked_by_voice
+
+    speech, sink, said, think, waiting = run_dispatcher(tmp_path, body)
+    assert speech in ACKNOWLEDGEMENTS and sink == "Phone"
+    assert said[-1][2]["data"]["tts_text"] == "Sorry, I couldn't get an answer to that."
+    assert think == "Okay, Claude will think it over. I'll tell you when it answers."
+    assert list(waiting) == []  # think isn't followed up
 
 
 def test_voice_cancelling(tmp_path):
@@ -610,7 +693,7 @@ def test_voice_what_did_claude_say(tmp_path):
 
 def test_voice_choosing_where_updates_go(tmp_path):
     async def body(d, fake):
-        await until(lambda: d.ha_connected)
+        await until(lambda: d.announcer.ha_connected)
         return [await say(d, action="updates", target=t) for t in ("the big speaker", "the den", "Garage")] + \
                [await say(d, action="follow"), await say(d, action="dance")]
 

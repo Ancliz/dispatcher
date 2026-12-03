@@ -141,7 +141,7 @@ def read_terms(path: str) -> Terms:
 
 
 def read_learned(path: str) -> dict[str, list[str]]:
-    """The names learned from Home Assistant (see ha.py), or none if nothing was learned yet."""
+    """The names learned from Home Assistant (see homeassistant.py), or none if nothing was learned yet."""
     try:
         with open(path, encoding="utf-8") as f:
             loaded: object = json.load(f)

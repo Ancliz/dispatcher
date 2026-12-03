@@ -15,7 +15,7 @@ import aiohttp
 
 from gateway import same
 
-log = logging.getLogger("dispatcher.ha")
+log = logging.getLogger("dispatcher.homeassistant")
 
 # Names shorter than this, once case and separators are ignored, match too much to be useful
 MIN_LENGTH = 3
@@ -238,7 +238,7 @@ class Client:
         `on_ready` is awaited once Home Assistant has finished starting (straight away if it already
         has), so services called from it exist. `on_wake` gets the entity id of each satellite that
         starts processing a command: any command, not only those for the dispatcher. `on_change` gets
-        the entity id and new state of each entity in `watched` whose state changes."""
+        the entity id and new state of each entity in `watched`, and each satellite, whose state changes."""
         try:
             # The heartbeat notices a connection that died without closing
             async with self.session.ws_connect(websocket_url(self.url), heartbeat=30,
@@ -287,5 +287,7 @@ class Client:
                 on_change(entity_id, state)
             if not entity_id.startswith("assist_satellite."):
                 return
+            if entity_id not in watched and on_change is not None and isinstance(state, str) and state != old.get("state"):
+                on_change(entity_id, state)
             if new.get("state") == "processing" and old.get("state") != "processing":
                 on_wake(entity_id)

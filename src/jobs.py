@@ -7,6 +7,7 @@ mentioning the home's architecture) waits as 'held' until it's approved or cance
 
 import asyncio, logging, sqlite3, time
 from collections.abc import Callable, Coroutine
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -14,6 +15,9 @@ from typing import Any
 log = logging.getLogger("dispatcher.jobs")
 
 STATUSES = ("queued", "held", "running", "done", "failed", "cancelled")
+
+# The id of the job a kind is running for, so a kind can report something before it finishes
+current_job: ContextVar[int] = ContextVar("current_job")
 
 
 @dataclass(frozen=True)
@@ -281,7 +285,10 @@ class Jobs:
         log.info("running job %d (%s) after %.1f s queued", job_id, job["kind"], waited,
                  extra={"event": "running", "waited": waited, **extra})
         began = time.monotonic()
+        # The task keeps a copy of the context, with this job's id in it
+        token = current_job.set(job_id)
         task = asyncio.create_task(kind.run(job["request"]))
+        current_job.reset(token)
         self.running[job_id] = task
         try:
             result = await task

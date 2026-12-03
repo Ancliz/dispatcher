@@ -5,7 +5,7 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.8. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.9. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 
 ## Setting up
@@ -157,13 +157,18 @@ Home Assistant only passes each command on and speaks the answer.
 
 | Say | Does |
 | --- | --- |
-| "Ask Claude {question}" | Asks the quick model, and says it's asked, or that it's held and why |
-| "Ask Claude to think about {question}" | Asks the bigger model |
+| "Ask Claude {question}" | Asks the quick model and acknowledges it ("On it", "Will do, sir" and so on), then the answer follows; or says it's held and why |
+| "Ask Claude to think about {question}" | Asks the bigger model, and says it's asked; the answer is announced |
 | "What did Claude say?" | Repeats the last answer, and says if a newer question is still waiting |
-| "Send it anyway" | Sends the newest held question |
+| "Send it anyway" | Sends the newest held question; a quick one's answer follows like any other |
 | "Cancel that" | Cancels the newest question that hasn't finished |
 | "Send updates to {sink or room}" | Sets the override; "the" in front is fine |
 | "Follow me" | Clears the override |
+
+The acknowledgement plays at once: each is fixed text, so Home Assistant caches its speech after its first use. The answer follows
+as soon as Claude has written its spoken line, which comes first, without the announcement chime and
+once the satellite has finished the acknowledgement (it waits at most 15 seconds). The full answer
+finishes in the background and isn't announced again. If the question fails, that's said instead.
 
 "Claude" is also matched as "Claud" and "Clyde", which speech-to-text tends to hear. If the
 dispatcher can't be reached, the assistant says so.
@@ -293,6 +298,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `gateway_ok` | info | The gateway works again after an error |
 | `announced` | info | `sink`, `sink_kind`, `reason` (override, area, satellite, default, quiet or asked), `seconds` (for a satellite, until it finished speaking), `chars`; never the message |
 | `announce_failed` | error | `reason`, `sink` if one was chosen |
+| `followed_up` | info | `job`, `seconds` (from the acknowledgement until the answer was asked for), `waited` (for the satellite to finish), `sink`: a quick voice question's answer followed the acknowledgement |
+| `satellite_busy` | warning | `satellite`: a follow-up went ahead after 15 s because the satellite still looked busy |
 | `heard` | info | `satellite`: a different satellite than last time started processing a command |
 | `unknown_override` | warning | The override is set to something not in `targets.yaml`, so it's ignored |
 | `targets` | info | `sinks`, `areas`, `quiet`: `targets.yaml` was read |
@@ -351,7 +358,7 @@ Left out on purpose:
 
 | Folder | What's in it |
 | --- | --- |
-| `src/` | The service: `dispatcher.py` (HTTP and the command line), `jobs.py`, `gateway.py`, `ha.py`, `claude.py`, `announce.py`, `logsetup.py` |
+| `src/` | The service: `dispatcher.py` (the HTTP API, job kinds and the command line), `announcer.py` (says answers and follows Home Assistant), `voice.py` (the voice commands), `jobs.py`, `gateway.py`, `homeassistant.py` (talks to Home Assistant), `claude.py`, `announce.py` (where answers go), `logsetup.py` |
 | `tests/` | pytest tests, with made-up data only |
 | `config/` | Log configs, and the example term list and targets |
 | `grafana/` | The dashboard |

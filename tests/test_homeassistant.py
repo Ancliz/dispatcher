@@ -7,7 +7,7 @@ import asyncio, json, os
 import pytest
 from aiohttp import web
 
-import gateway, ha
+import gateway, homeassistant
 
 TOKEN = "fake-token"
 
@@ -28,7 +28,7 @@ REGISTRIES = {
 
 
 async def fake_ha(registries=REGISTRIES, token=TOKEN, floors=True):
-    """A Home Assistant that answers the commands ha.fetch sends. Returns the runner and its URL."""
+    """A Home Assistant that answers the commands homeassistant.fetch sends. Returns the runner and its URL."""
     async def websocket(request):
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -69,20 +69,20 @@ def fetch(**kwargs):
     async def main():
         runner, url = await fake_ha(**kwargs)
         try:
-            return await ha.fetch(url, token, timeout=5)
+            return await homeassistant.fetch(url, token, timeout=5)
         finally:
             await runner.cleanup()
     return asyncio.run(main())
 
 
 def test_websocket_url():
-    assert ha.websocket_url("http://ha.example:8123") == "ws://ha.example:8123/api/websocket"
-    assert ha.websocket_url("https://ha.example/") == "wss://ha.example/api/websocket"
-    assert ha.websocket_url("ws://ha.example/api/websocket") == "ws://ha.example/api/websocket"
+    assert homeassistant.websocket_url("http://homeassistant.example:8123") == "ws://homeassistant.example:8123/api/websocket"
+    assert homeassistant.websocket_url("https://homeassistant.example/") == "wss://homeassistant.example/api/websocket"
+    assert homeassistant.websocket_url("ws://homeassistant.example/api/websocket") == "ws://homeassistant.example/api/websocket"
 
 
 def test_names_by_type():
-    found = ha.names(fetch())
+    found = homeassistant.names(fetch())
     assert found == {
         "room": ["Glass Room", "Sunroom"],
         "floor": ["Upper Level"],
@@ -94,46 +94,46 @@ def test_names_by_type():
 
 
 def test_short_and_numeric_names_are_skipped():
-    found = ha.names(fetch())
+    found = homeassistant.names(fetch())
     every = [n for names in found.values() for n in names]
     assert "X" not in every and "42" not in every
 
 
 def test_older_home_assistant_without_floors():
-    assert ha.names(fetch(floors=False))["floor"] == []
+    assert homeassistant.names(fetch(floors=False))["floor"] == []
 
 
 def test_bad_token():
-    with pytest.raises(ha.HomeAssistantError, match="token was refused"):
+    with pytest.raises(homeassistant.HomeAssistantError, match="token was refused"):
         fetch(use_token="wrong")
 
 
 def test_a_failed_command():
     registries = {k: v for k, v in REGISTRIES.items() if k != "get_states"}
-    with pytest.raises(ha.HomeAssistantError, match="get_states failed: broken"):
+    with pytest.raises(homeassistant.HomeAssistantError, match="get_states failed: broken"):
         fetch(registries=registries)
 
 
 def test_unreachable():
-    with pytest.raises(ha.HomeAssistantError, match="cannot read"):
-        asyncio.run(ha.fetch("http://127.0.0.1:9", TOKEN, timeout=2))
+    with pytest.raises(homeassistant.HomeAssistantError, match="cannot read"):
+        asyncio.run(homeassistant.fetch("http://127.0.0.1:9", TOKEN, timeout=2))
 
 
 def test_union_keeps_old_names():
     old = {"device": ["Old Plug"], "room": ["Sunroom"]}
     new = {"device": ["New Plug"], "room": ["sunroom"]}
-    assert ha.union(old, new) == {"device": ["New Plug", "Old Plug"], "room": ["sunroom"]}
-    assert ha.changes(old, new) == (1, 1)
+    assert homeassistant.union(old, new) == {"device": ["New Plug", "Old Plug"], "room": ["sunroom"]}
+    assert homeassistant.changes(old, new) == (1, 1)
 
 
 def test_single_words():
     found = {"room": ["Sunroom", "Glass Room"], "entity": ["light.robin_lamp", "Lamp"]}
-    assert ha.single_words(found) == ["Lamp", "Sunroom"]
+    assert homeassistant.single_words(found) == ["Lamp", "Sunroom"]
 
 
 def test_save_is_readable_by_the_gateway(tmp_path):
     path = str(tmp_path / "learned.json")
-    ha.save_learned(path, {"room": ["Sunroom"]})
+    homeassistant.save_learned(path, {"room": ["Sunroom"]})
     assert gateway.read_learned(path) == {"room": ["Sunroom"]}
     assert json.loads(open(path).read())["learned"]
 
@@ -143,7 +143,7 @@ def test_save_is_readable_by_the_gateway(tmp_path):
 def setup_gateway(tmp_path, learned, terms="identifiers:\n  person: [Robin]\nignore: [Lamp]"):
     (tmp_path / "terms.yaml").write_text(terms)
     if learned is not None:
-        ha.save_learned(str(tmp_path / "learned.json"), learned)
+        homeassistant.save_learned(str(tmp_path / "learned.json"), learned)
     return gateway.Gateway(str(tmp_path))
 
 
@@ -180,6 +180,6 @@ def test_a_malformed_learned_file_fails_closed(tmp_path):
 def test_new_learned_names_are_picked_up(tmp_path):
     gw = setup_gateway(tmp_path, {"room": ["Sunroom"]})
     assert gw.redact("Attic").text == "Attic"
-    ha.save_learned(str(tmp_path / "learned.json"), {"room": ["Sunroom", "Attic"]})
+    homeassistant.save_learned(str(tmp_path / "learned.json"), {"room": ["Sunroom", "Attic"]})
     os.utime(tmp_path / "learned.json", (1, 1))
     assert gw.redact("Attic").text == "<ROOM-1>"

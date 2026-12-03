@@ -303,12 +303,15 @@ class Router:
 Call = tuple[str, str, dict[str, object]]
 
 
-def call(sink: Sink, message: str, tts: str, title: str = "Claude") -> Call:
+def call(sink: Sink, message: str, tts: str, title: str = "Claude", chime: bool = True) -> Call:
     """The Home Assistant service to call to say `message` on `sink`: (domain, service, data).
-    `title` is used only by notify sinks."""
+    `title` is used only by notify sinks, and `chime` only by satellites."""
     engine = sink.tts or tts
     if sink.kind == "satellite":
-        return "assist_satellite", "announce", {"entity_id": sink.entity, "message": message}
+        data: dict[str, object] = {"entity_id": sink.entity, "message": message}
+        if not chime:
+            data["preannounce"] = False
+        return "assist_satellite", "announce", data
     if sink.kind == "media_player" and sink.announce:
         return "media_player", "play_media", {
             "entity_id": sink.entity, "announce": True, "media_content_type": "music",

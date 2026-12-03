@@ -5,6 +5,7 @@ can be cached; anything that changes between requests goes after it.
 """
 
 import json, logging, os, re, time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -26,8 +27,11 @@ thing. Use them exactly as written when you refer to those things, and don't gue
 for.
 
 Start with a line beginning "SAY:" that answers in at most two short sentences of plain speech, \
-with no markdown, lists, links, code or symbols that don't read aloud well. Write it the way a \
-person would say it out loud, because the voice reads every character literally: spell out \
+with no markdown, lists, links, code or symbols that don't read aloud well. Its first sentence \
+must be eight words or fewer and answer directly, such as "It takes about six minutes." or \
+Kimi Antonelli won.", because it's spoken while the rest is still being turned into speech; \
+put any detail in the second sentence. \
+Write it the way a person would say it out loud, because the voice reads every character literally: spell out \
 numbers, times, dates and units ("about forty degrees", "half past ten"), say what an acronym or \
 abbreviation stands for or use a plain word instead ("the storage box" rather than an acronym), \
 and avoid jargon, version numbers and long clauses. Placeholders are the exception: keep them \
@@ -112,6 +116,14 @@ def split_say(text: str) -> tuple[str, str]:
     return " ".join(sentences[:2]), text.strip()
 
 
+def finished_say(text: str) -> str | None:
+    """The spoken line of an answer still being written, once a line break shows it's complete."""
+    for line in text.split("\n")[:-1]:
+        if SAY_LINE.match(line):
+            return plain(SAY_LINE.sub("", line)) or None
+    return None
+
+
 def joined(blocks: list[Any]) -> tuple[str, int]:
     """The answer's text, and how many web searches it made. Text after a search continues the
     sentence before it, so a space goes between them."""
@@ -156,8 +168,9 @@ class Claude:
                  extra={"event": "captured", "kind": route.name})
         return Answer("Captured; nothing was sent.", f"Captured to {path}; nothing was sent to Claude.")
 
-    async def ask(self, route: Route, text: str) -> Answer:
-        """Ask Claude. `text` must already be redacted. Raises ClaudeError if there's no usable answer."""
+    async def ask(self, route: Route, text: str, on_say: Callable[[str], object] | None = None) -> Answer:
+        """Ask Claude. `text` must already be redacted. Raises ClaudeError if there's no usable answer.
+        `on_say`, if given, gets the SAY: line as soon as it's written, while the rest is still coming."""
         body = build(route, text)
         log.info("sending %s", json.dumps(body, ensure_ascii=False), extra={"event": "request", "kind": route.name,
                                                                               "model": route.model})
@@ -170,10 +183,20 @@ class Claude:
         content: list[Any] = []
         messages: list[dict[str, Any]] = list(body["messages"])
         message: Any = None
+        written, said = "", on_say is None
         try:
             for _ in range(MAX_CONTINUATIONS + 1):
                 request: dict[str, Any] = {**body, "messages": messages}
                 async with self.client.beta.messages.stream(**request) as stream:
+                    if not said:
+                        # Read as it arrives, so the spoken line can go out before the full answer is written
+                        async for event in stream:
+                            if event.type == "text" and not said:
+                                written += event.text
+                                say = finished_say(written)
+                                if say is not None and on_say is not None:
+                                    said = True
+                                    on_say(say)
                     message = await stream.get_final_message()
                 content += message.content
                 tokens = message.usage

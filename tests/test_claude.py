@@ -25,6 +25,17 @@ def message(*blocks, stop="end_turn", model="claude-haiku-5-5", details=None, ca
 class FakeStream:
     def __init__(self, result):
         self.result = result
+        self.streamed = 0  # characters of text sent so far, for checking what arrived when
+
+    async def __aiter__(self):
+        if isinstance(self.result, Exception):
+            raise self.result
+        yield NS(type="message_start")
+        for block in self.result.content:
+            if block.type == "text":
+                for n in range(0, len(block.text), 5):
+                    self.streamed += len(block.text[n:n + 5])
+                    yield NS(type="text", text=block.text[n:n + 5])
 
     async def __aenter__(self):
         return self
@@ -43,11 +54,13 @@ class FakeClient:
     def __init__(self, *replies):
         self.replies = list(replies)
         self.sent = []
+        self.streams = []
         self.beta = NS(messages=NS(stream=self.stream))
 
     def stream(self, **request):
         self.sent.append(request)
-        return FakeStream(self.replies.pop(0))
+        self.streams.append(FakeStream(self.replies.pop(0)))
+        return self.streams[-1]
 
     async def close(self):
         pass
@@ -165,6 +178,33 @@ def test_capture_mode_saves_without_sending(tmp_path):
     data = json.loads(saved.read_text())
     assert worker.client is None and answer.say == "Captured; nothing was sent."
     assert data["kind"] == "quick" and data["request"]["messages"][0]["content"] == "why is <HOST-1> slow"
+
+
+# The spoken line goes out as soon as it's written
+
+def test_the_spoken_line_is_passed_on_before_the_answer_is_finished():
+    full = "SAY: It's mostly **fine**.\n\nThe full answer, which goes on for quite a while after that."
+    worker = claude.Claude("forward", "unused")
+    worker.client = FakeClient(message(text(full)))
+    early = []
+    answer = asyncio.run(worker.ask(QUICK, "q", on_say=lambda say: early.append((say, worker.client.streams[0].streamed))))
+    [(say, streamed)] = early
+    assert say == answer.say == "It's mostly fine."
+    assert streamed < len(full) / 2
+
+
+def test_no_spoken_line_is_passed_on_without_a_say_line():
+    early = []
+    worker = claude.Claude("forward", "unused")
+    worker.client = FakeClient(message(text("Just an answer.\nOn two lines.")))
+    answer = asyncio.run(worker.ask(QUICK, "q", on_say=early.append))
+    assert early == [] and answer.say == "Just an answer. On two lines."
+
+
+def test_finished_say_waits_for_the_end_of_the_line():
+    assert claude.finished_say("SAY: It's half") is None
+    assert claude.finished_say("SAY: It's half past ten.\n") == "It's half past ten."
+    assert claude.finished_say("Thinking aloud\nSAY: Yes.\nMore") == "Yes."
 
 
 # The queue keeps the spoken line, and logs expected failures without a traceback

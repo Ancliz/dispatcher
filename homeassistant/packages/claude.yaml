@@ -50,9 +50,10 @@ script:
     alias: Ask Claude
     description: >-
       Hands a question to Claude, a more capable assistant outside the house, for technical,
-      research or planning questions too involved to answer well yourself. Claude answers in a
-      minute or two, and the answer is spoken wherever the user is, so don't wait for it: tell
-      the user what this returns. Not for controlling devices, timers or simple facts.
+      research or planning questions too involved to answer well yourself. Claude's answer is
+      spoken separately, straight after your reply for a quick question and later for one that
+      needs thought, so don't answer the question yourself: tell the user what this returns. Not
+      for controlling devices, timers or simple facts.
     icon: mdi:robot
     mode: parallel
     fields:
