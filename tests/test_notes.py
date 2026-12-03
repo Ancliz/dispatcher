@@ -202,3 +202,28 @@ def test_redact_rewrites_a_note_and_restore_puts_the_names_back(tmp_path, gw):
     assert redacted.returncode == 0, redacted.stderr
     assert note.read_text() == "<PERSON-1> backs up <HOST-1>."
     assert run("restore", "--data", str(tmp_path), str(note)).stdout == "Robin backs up fileserver."
+
+# Briefing
+
+HIT = notes.Hit("homelab", "0001-nightly-backups.md", "Back up nightly", "2026-12-04", "# Back up nightly\n\nAt two.")
+
+
+def test_a_brief_has_the_state_as_background_then_decisions_then_the_question():
+    given = notes.brief("homelab", "Backups go to <HOST-1>.\n", [HIT], "when do backups run")
+    assert given.background == "Background on the project homelab, as it stands now:\n\nBackups go to <HOST-1>."
+    assert given.text == ("Decisions made before in homelab that may bear on this:\n\n"
+                          "Decision 0001, made 2026-12-04:\n\n# Back up nightly\n\nAt two.\n\n===\n\n"
+                          "The question:\n\nwhen do backups run")
+    assert given.decisions == 1
+
+
+def test_a_brief_without_notes_is_just_the_question():
+    assert notes.brief("homelab", " \n", [], "hi") == notes.Brief(None, "hi", 0)
+    assert notes.brief("homelab", "State.", [], "hi") == notes.Brief(
+        "Background on the project homelab, as it stands now:\n\nState.", "The question:\n\nhi", 0)
+
+
+def test_a_long_decision_is_cut_short():
+    long = notes.Hit("p", "0002-long.md", "Long", "2026-12-04", "word " * 1000)
+    text = notes.brief("p", "", [long], "q").text
+    assert "(cut short)" in text and len(text) < notes.DECISION_CHARS + 200
