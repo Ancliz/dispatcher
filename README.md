@@ -5,8 +5,9 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.9. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.10. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
+Questions can belong to a project in the notes repo, which will give Claude its background.
 
 ## Setting up
 
@@ -29,6 +30,8 @@ stopped run again when it starts. `DISPATCH_CONCURRENCY` jobs run at once.
 curl -X POST localhost:11437/jobs -d '{"kind": "echo", "request": "hello"}'
 # Continue a thread by giving the id of its first job
 curl -X POST localhost:11437/jobs -d '{"kind": "echo", "request": "more", "thread": 1}'
+# Put a job in a notes project (a folder in the notes repo)
+curl -X POST localhost:11437/jobs -d '{"kind": "quick", "request": "...", "project": "homelab"}'
 
 curl localhost:11437/jobs/1                    # one job
 curl localhost:11437/jobs/latest               # the newest job
@@ -145,8 +148,8 @@ Home Assistant only passes each command on and speaks the answer.
    homeassistant:
      packages: !include_dir_named packages
    ```
-   The package defines `input_select.claude_updates_to`. If you made one in the UI, delete it first,
-   or the YAML one gets a `_2` suffix.
+   The package defines `input_select.claude_updates_to` and `input_select.claude_project`. If you
+   made either in the UI, delete it first, or the YAML one gets a `_2` suffix.
 3. Copy [homeassistant/custom_sentences/en/claude.yaml](homeassistant/custom_sentences/en/claude.yaml)
    to `custom_sentences/en/` in the config folder.
 4. Restart Home Assistant.
@@ -188,6 +191,44 @@ curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the loun
 
 `POST /override {"target": ...}` sets the override for anything else, with the same loose
 matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
+
+## Notes
+
+A separate git repo, `memory/` beside this project by default, holds what Claude should know about each project:
+
+    projects/<project>/state.md                   where the project stands now
+    projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+
+The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
+and a question asked by voice belongs to the project it's set to; "No project" for none. Like the
+override, the choice is put back after Home Assistant restarts. Giving questions their project's
+background comes in the next step; for now the project is only recorded on the job.
+
+Notes hold **only redacted text**, with placeholders such as `<HOST-1>` for real names, so they can be
+sent as they are. A pre-commit hook runs the gateway over what's staged: it refuses a commit with a
+real name in it (folder and file names included), saying which placeholder to write instead, and
+warns about architecture terms. To make the repo, with its README, `.gitignore` and hook (it commits
+nothing):
+
+```sh
+.venv/bin/python src/dispatcher.py notes init              # --notes DIR for somewhere else
+.venv/bin/python src/dispatcher.py notes check FILE...     # what the hook does, for any files
+.venv/bin/python src/dispatcher.py notes redact FILE...    # put the placeholders in, in place
+.venv/bin/python src/dispatcher.py restore projects/homelab/state.md   # read it with the real names
+.venv/bin/python src/dispatcher.py notes search homelab "when do backups run"
+```
+
+A decision's frontmatter has `project`, `date`, `status` (`accepted` or `superseded`) and, when
+superseded, `superseded_by` with the newer decision's file name. Superseded decisions are kept for the
+record but never returned by search. Link notes with standard Markdown (`[foo](0007-foo.md)`), not
+`[[wikilinks]]`, so links work everywhere.
+
+The Markdown files are the truth. Search uses a full-text index in `data/notes.db`, rebuilt from them
+whenever a decision is added, removed or edited, so it can be deleted at any time. A malformed
+decision stops the index being rebuilt, and the error names the file.
+
+The repo can be opened as an Obsidian vault for reading and review; Obsidian's window layout is
+gitignored. To read it on the phone, sync it with git or Syncthing rather than Obsidian Sync.
 
 ## Redaction
 
@@ -276,7 +317,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 
 | `event` | Level | Fields |
 | --- | --- | --- |
-| `queued` | info | `job`, `kind` |
+| `queued` | info | `job`, `kind`, `project` if it has one |
 | `running` | info | `job`, `kind`, `waited` (seconds in the queue) |
 | `done` | info | `job`, `kind`, `seconds` |
 | `failed` | error | `job`, `kind`, `seconds`; the traceback |
@@ -304,10 +345,15 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `unknown_override` | warning | The override is set to something not in `targets.yaml`, so it's ignored |
 | `targets` | info | `sinks`, `areas`, `quiet`: `targets.yaml` was read |
 | `targets_error` | error | `reason`; nothing can be announced until it's fixed. Logged once per new problem |
-| `options_set` | info | `options`: the override's options were filled from `targets.yaml` |
-| `options_failed` | warning | `reason`; usually the override's input_select doesn't exist |
+| `options_set` | info | `entity`, `options`: a dropdown's options were filled, from `targets.yaml` or the notes projects |
+| `options_failed` | warning | `entity`, `reason`; usually the input_select doesn't exist yet |
 | `override` | info | `option`: where updates go now, whether set by voice or in Home Assistant |
 | `override_restored` | info | `option`: put back after Home Assistant reset the dropdown |
+| `project` | info | `option`: the project new questions go in, whether set in Home Assistant or put back |
+| `project_restored` | info | `option`: put back after Home Assistant reset the dropdown |
+| `notes_indexed` | info | `decisions`, `accepted`, `projects`, `seconds`: the notes index was rebuilt; never the notes |
+| `notes_searched` | info | `project`, `hits`; never what was searched for |
+| `notes_error` | warning | `reason`: the notes projects couldn't be listed |
 | `override_failed` | warning | `reason`: the dropdown couldn't be set |
 | `unknown_target` | info | No sink or area matched a spoken target; what was heard isn't logged |
 | `ha_connected` | info | Following Home Assistant over the websocket |
@@ -358,7 +404,7 @@ Left out on purpose:
 
 | Folder | What's in it |
 | --- | --- |
-| `src/` | The service: `dispatcher.py` (the HTTP API, job kinds and the command line), `announcer.py` (says answers and follows Home Assistant), `voice.py` (the voice commands), `jobs.py`, `gateway.py`, `homeassistant.py` (talks to Home Assistant), `claude.py`, `announce.py` (where answers go), `logsetup.py` |
+| `src/` | The service: `dispatcher.py` (the HTTP API, job kinds and the command line), `announcer.py` (says answers and follows Home Assistant), `voice.py` (the voice commands), `notes.py` (the notes repo and its index), `jobs.py`, `gateway.py`, `homeassistant.py` (talks to Home Assistant), `claude.py`, `announce.py` (where answers go), `logsetup.py` |
 | `tests/` | pytest tests, with made-up data only |
 | `config/` | Log configs, and the example term list and targets |
 | `grafana/` | The dashboard |

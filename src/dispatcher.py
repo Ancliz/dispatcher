@@ -3,16 +3,16 @@
 The local assistant stays quick and private; this service takes the slow work off its hands. Each job
 is queued, stripped of anything that identifies the home, sent to a worker, and announced when done.
 This file has the HTTP API, the job kinds, learning names and the command line; announcer.py says the
-answers and voice.py has the voice commands.
+answers, voice.py has the voice commands and notes.py reads the notes repo.
 """
 
-import argparse, asyncio, json, logging, os, sys, time
+import argparse, asyncio, json, logging, os, subprocess, sys, time
 
 from aiohttp import web
 
-import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, voice
+import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.0.9"
+VERSION = "0.0.10"
 
 log = logging.getLogger("dispatcher")
 
@@ -33,7 +33,8 @@ class Dispatcher:
         self.learner: asyncio.Task[None] | None = None
         self.claude: claude.Claude | None = None
         self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
-        self.announcer = announcer.Announcer(args)
+        self.notes = notes.Notes(args.notes, os.path.join(args.data, "notes.db"))
+        self.announcer = announcer.Announcer(args, self.notes.projects)
         self.voice = voice.Voice(self.announcer)
 
     def ready_gateway(self):
@@ -191,14 +192,21 @@ class Dispatcher:
             return reject("the request body isn't JSON")
         if not isinstance(body, dict):
             return reject("the request body must be a JSON object")
-        kind, text, thread = body.get("kind"), body.get("request"), body.get("thread")
+        kind, text, thread, project = body.get("kind"), body.get("request"), body.get("thread"), body.get("project")
         if not isinstance(kind, str) or not isinstance(text, str) or not text.strip():
             return reject("'kind' and 'request' must be non-empty strings")
         if thread is not None and (not isinstance(thread, int) or isinstance(thread, bool)):
             return reject("'thread' must be a job id")
+        if project is not None:
+            try:
+                if not isinstance(project, str):
+                    raise notes.NotesError("'project' must be a string")
+                self.notes.check_project(project)
+            except notes.NotesError as err:
+                return reject(str(err))
         assert self.jobs is not None
         try:
-            job_id, held = self.jobs.add(kind, text, thread)
+            job_id, held = self.jobs.add(kind, text, thread, project)
         except ValueError as err:
             return reject(str(err))
         except gateway.GatewayError:
@@ -346,6 +354,83 @@ def learn(args):
         print(f"\nSaved to {path}.")
 
 
+def notes_init(args):
+    """Make a notes repo: git, the folders, a README, a .gitignore and the pre-commit hook. Commits nothing."""
+    dispatcher = os.path.abspath(__file__)
+    try:
+        made = notes.init(args.notes, sys.executable, dispatcher)
+    except (OSError, subprocess.CalledProcessError) as err:
+        sys.exit(f"couldn't set up {args.notes}: {err}")
+    print(f"{args.notes}: made {', '.join(made)}.")
+
+
+def notes_check(args):
+    """Refuse notes with real names in them, and warn about architecture terms. The pre-commit hook runs
+    this with --staged. Exits 1 if any file has a real name."""
+    try:
+        files = notes.staged_notes(os.getcwd()) if args.staged else [(path, open(path, encoding="utf-8").read()) for path in args.files]
+        findings = notes.check(gateway.Gateway(os.path.join(args.data, "private")), files)
+    except (OSError, UnicodeDecodeError, subprocess.CalledProcessError) as err:
+        sys.exit(f"couldn't check the notes: {err}")
+    except gateway.GatewayError as err:
+        sys.exit(f"the privacy check can't run, so nothing is allowed: {err}")
+    refused = False
+    for found in findings:
+        for placeholder, name in found.identifiers.items():
+            print(f"{found.path}: real name {name!r}; write {placeholder} instead", file=sys.stderr)
+            refused = True
+        if found.architecture:
+            print(f"{found.path}: mentions {', '.join(found.architecture)} (allowed, but it's architecture)", file=sys.stderr)
+    if refused:
+        sys.exit("Notes hold only redacted text, so nothing was committed. 'dispatcher.py notes redact FILE' "
+                 "puts the placeholders in for you.")
+
+
+def notes_redact(args):
+    """Replace the real names in notes with placeholders, in place, saving the placeholders so
+    'restore' can put the names back. Architecture terms are left, and listed."""
+    gw = gateway.Gateway(os.path.join(args.data, "private"))
+    for path in args.files:
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+            out = gw.redact(text)
+            if out.replaced:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(out.text)
+        except (OSError, UnicodeDecodeError) as err:
+            sys.exit(f"couldn't redact {path}: {err}")
+        except gateway.GatewayError as err:
+            sys.exit(f"the privacy check can't run, so {path} is unchanged: {err}")
+        print(f"{path}: replaced {len(out.replaced)} name(s)"
+              + (f"; mentions {', '.join(out.architecture)}" if out.architecture else ""))
+
+
+def notes_search(args):
+    """Show the accepted decisions in a project that best match some text, as a worker would get them."""
+    store = notes.Notes(args.notes, os.path.join(args.data, "notes.db"))
+    try:
+        hits = store.search(args.project, " ".join(args.text), args.limit)
+    except notes.NotesError as err:
+        sys.exit(str(err))
+    if not hits:
+        print("Nothing matches.")
+    for hit in hits:
+        print(f"{hit.name}  {hit.title}  ({hit.decided})")
+
+
+def restore(args):
+    """Print a note with the real names put back for its placeholders. Only on this machine."""
+    try:
+        with open(args.file, encoding="utf-8") as f:
+            text = f.read()
+        print(gateway.Gateway(os.path.join(args.data, "private")).restore(text), end="")
+    except (OSError, UnicodeDecodeError) as err:
+        sys.exit(f"couldn't read {args.file}: {err}")
+    except gateway.GatewayError as err:
+        sys.exit(str(err))
+
+
 def main():
     env = os.environ.get
     # The project folder, above src/: data/ and a local logging.json live there
@@ -353,6 +438,8 @@ def main():
     data = env("DISPATCH_DATA", os.path.join(root, "data"))
 
     ha_url, ha_token = env("HA_URL", ""), env("HA_TOKEN", "")
+    # The notes repo, "memory", lives beside this project by default
+    notes_dir = env("DISPATCH_NOTES", os.path.join(os.path.dirname(root), "memory"))
 
     if sys.argv[1:2] == ["learn"]:
         p = argparse.ArgumentParser(prog="dispatcher.py learn", description=learn.__doc__)
@@ -369,8 +456,37 @@ def main():
         p.add_argument("--data", default=data, help="where jobs and private files live")
         return redact(p.parse_args(sys.argv[2:]))
 
+    if sys.argv[1:2] == ["restore"]:
+        p = argparse.ArgumentParser(prog="dispatcher.py restore", description=restore.__doc__)
+        p.add_argument("file", help="the note to read")
+        p.add_argument("--data", default=data, help="where jobs and private files live")
+        return restore(p.parse_args(sys.argv[2:]))
+
+    if sys.argv[1:2] == ["notes"]:
+        p = argparse.ArgumentParser(prog="dispatcher.py notes", description="The notes repo.")
+        p.add_argument("--data", default=data, help="where jobs and private files live")
+        p.add_argument("--notes", default=notes_dir, help="the notes repo")
+        sub = p.add_subparsers(dest="command", required=True)
+        sub.add_parser("init", help=notes_init.__doc__).set_defaults(run=notes_init)
+        c = sub.add_parser("check", help=notes_check.__doc__)
+        c.add_argument("files", nargs="*", help="the notes to check")
+        c.add_argument("--staged", action="store_true", help="check what's staged in the git repo here")
+        c.set_defaults(run=notes_check)
+        r = sub.add_parser("redact", help=notes_redact.__doc__)
+        r.add_argument("files", nargs="+", help="the notes to redact in place")
+        r.set_defaults(run=notes_redact)
+        s = sub.add_parser("search", help=notes_search.__doc__)
+        s.add_argument("project")
+        s.add_argument("text", nargs="+")
+        s.add_argument("--limit", type=int, default=5)
+        s.set_defaults(run=notes_search)
+        args = p.parse_args(sys.argv[2:])
+        return args.run(args)
+
     p = argparse.ArgumentParser(description=(__doc__ or '').splitlines()[0],
-                                epilog="'dispatcher.py redact TEXT' shows what would be sent; 'dispatcher.py learn' reads names from Home Assistant now")
+                                epilog="Also: 'dispatcher.py redact TEXT' shows what would be sent; 'dispatcher.py learn' reads names "
+                                       "from Home Assistant now; 'dispatcher.py notes init|check|redact|search' works on the notes repo; "
+                                       "'dispatcher.py restore FILE' shows a note with the real names")
     p.add_argument("--data", default=data, help="where jobs and private files live")
     p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))
     p.add_argument("--port", type=int, default=int(env("DISPATCH_PORT", "11437")))
@@ -390,6 +506,9 @@ def main():
                    help="web searches per answer, 0 for none")
     p.add_argument("--override-entity", default=env("DISPATCH_OVERRIDE_ENTITY", "input_select.claude_updates_to"),
                    help="the input_select that sends spoken answers to one place; its options are filled from targets.yaml")
+    p.add_argument("--project-entity", default=env("DISPATCH_PROJECT_ENTITY", "input_select.claude_project"),
+                   help="the input_select that sets the notes project new questions belong to; its options are the notes projects")
+    p.add_argument("--notes", default=notes_dir, help="the notes repo")
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
                    default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
                    help="don't let a declined 'think' request be answered by another model")

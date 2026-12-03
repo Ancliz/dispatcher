@@ -10,6 +10,13 @@ input_select:
     icon: mdi:speaker-wireless
     options:
       - Follow me
+  # The notes project new questions belong to. The dispatcher fills in a project for each folder
+  # in the notes repo
+  claude_project:
+    name: Claude project
+    icon: mdi:notebook-outline
+    options:
+      - No project
 
 rest_command:
   dispatcher_voice:

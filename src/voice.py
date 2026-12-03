@@ -55,7 +55,7 @@ class Voice:
             return "I didn't catch the question."
         assert self.jobs is not None
         try:
-            job_id, held = self.jobs.add("think" if think else "quick", text.strip())
+            job_id, held = self.jobs.add("think" if think else "quick", text.strip(), project=self.announcer.project())
         except gateway.GatewayError:
             return "I can't ask Claude right now: the privacy check isn't working, so nothing was sent."
         except ValueError:

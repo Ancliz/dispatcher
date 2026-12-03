@@ -1,0 +1,204 @@
+"""Notes store tests. Every name here is made up."""
+
+import os, subprocess, sys
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+import notes
+from gateway import Gateway
+
+TERMS = """
+identifiers:
+  host: [fileserver]
+  person: [Robin]
+architecture:
+  - Zigbee2MQTT
+"""
+
+DISPATCHER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "dispatcher.py")
+
+
+def decision(project, title, status="accepted", superseded_by=None, when="2026-12-04", body=""):
+    front = f"---\nproject: {project}\ndate: {when}\nstatus: {status}\n"
+    if superseded_by:
+        front += f"superseded_by: {superseded_by}\n"
+    return f"{front}---\n# {title}\n\n{body}\n"
+
+
+def write(root, path, text):
+    full = root / path
+    full.parent.mkdir(parents=True, exist_ok=True)
+    full.write_text(text)
+
+
+@pytest.fixture
+def store(tmp_path):
+    root = tmp_path / "notes"
+    write(root, "projects/homelab/state.md", "Backups go to <HOST-1> nightly.\n")
+    write(root, "projects/homelab/decisions/0001-nightly-backups.md",
+          decision("homelab", "Back up nightly", body="Backups run at two in the morning to <HOST-1>."))
+    write(root, "projects/homelab/decisions/0002-weekly-backups.md",
+          decision("homelab", "Back up weekly", status="superseded", superseded_by="0001-nightly-backups.md",
+                   body="Backups ran weekly."))
+    write(root, "projects/homelab/decisions/0003-zigbee-channel.md",
+          decision("homelab", "Use Zigbee channel 25", body="Away from the wifi."))
+    write(root, "projects/garden/decisions/0001-drip-backups.md",
+          decision("garden", "Drip irrigation", body="Backups of water in the tank."))
+    (root / "projects" / "Not A Project").mkdir()
+    return notes.Notes(str(root), str(tmp_path / "data" / "notes.db"))
+
+
+# Reading
+
+def test_projects_are_the_folders_with_valid_names(store):
+    assert store.projects() == ["garden", "homelab"]
+
+
+def test_state_and_a_missing_state(store):
+    assert store.state("homelab") == "Backups go to <HOST-1> nightly.\n"
+    assert store.state("garden") == ""
+    with pytest.raises(notes.NotesError, match="no project 'nope'"):
+        store.state("nope")
+
+
+def test_decisions_are_parsed(store):
+    first, second, _ = store.decisions("homelab")
+    assert (first.name, first.number, first.title, first.decided, first.status) == (
+        "0001-nightly-backups.md", 1, "Back up nightly", date(2026, 12, 4), "accepted")
+    assert (second.status, second.superseded_by) == ("superseded", "0001-nightly-backups.md")
+
+
+def test_a_decision_without_a_heading_is_titled_from_its_name():
+    d = notes.parse_decision("p", "0004-use-the-slow-way.md", "---\nproject: p\ndate: 2026-12-04\nstatus: accepted\n---\nText.")
+    assert d.title == "use the slow way"
+
+
+@pytest.mark.parametrize("name, text, error", [
+    ("7-x.md", decision("p", "T"), "named like"),
+    ("0001-x.md", "# No frontmatter", "frontmatter"),
+    ("0001-x.md", "---\n[unclosed\n---\n", "valid YAML"),
+    ("0001-x.md", decision("other", "T"), "'project' must be 'p'"),
+    ("0001-x.md", decision("p", "T", when="soon"), "'date'"),
+    ("0001-x.md", decision("p", "T", status="maybe"), "'status'"),
+    ("0001-x.md", decision("p", "T", status="superseded"), "needs 'superseded_by'"),
+    ("0001-x.md", decision("p", "T", superseded_by="the new one"), "'superseded_by'")
+])
+def test_bad_decisions_are_refused(name, text, error):
+    with pytest.raises(notes.NotesError, match=error):
+        notes.parse_decision("p", name, text)
+
+
+# Searching
+
+def test_search_finds_accepted_decisions_in_the_project_only(store):
+    hits = store.search("homelab", "when do the backups run")
+    assert [h.name for h in hits] == ["0001-nightly-backups.md"]  # not the superseded one, nor garden's
+
+
+def test_a_title_match_ranks_first(store):
+    write_root = store.root
+    with open(os.path.join(write_root, "projects/homelab/decisions/0004-wifi.md"), "w") as f:
+        f.write(decision("homelab", "Wifi on channel six", body="Zigbee stays clear of it."))
+    assert [h.name for h in store.search("homelab", "zigbee")][0] == "0003-zigbee-channel.md"
+
+
+def test_search_text_is_never_read_as_query_syntax(store):
+    for text in ['backups" OR "x', "backups AND NOT", "back*", "-backups", "NEAR(backups)", ")("]:
+        store.search("homelab", text)
+    assert store.search("homelab", "?!") == []
+    assert notes.search_query('say "hi" AND bye') == '"say" OR "hi" OR "bye"'
+    assert notes.search_query("what is the") is None
+
+
+def test_placeholders_match(store):
+    assert [h.name for h in store.search("homelab", "is <HOST-1> backed up")] == ["0001-nightly-backups.md"]
+
+
+def test_the_index_is_rebuilt_when_a_decision_changes(store):
+    assert store.search("garden", "tomatoes") == []
+    path = os.path.join(store.root, "projects/garden/decisions/0002-tomatoes.md")
+    with open(path, "w") as f:
+        f.write(decision("garden", "Grow tomatoes"))
+    assert [h.name for h in store.search("garden", "tomatoes")] == ["0002-tomatoes.md"]
+    os.remove(path)
+    assert store.search("garden", "tomatoes") == []
+
+
+def test_a_bad_decision_stops_indexing_and_says_which(store):
+    write(Path(store.root), "projects/garden/decisions/0009-bad.md", "no frontmatter")
+    with pytest.raises(notes.NotesError, match="garden/decisions/0009-bad.md"):
+        store.search("garden", "anything")
+
+
+def test_the_index_can_be_deleted_and_is_rebuilt(store):
+    store.search("homelab", "backups")
+    os.remove(store.index_path)
+    assert len(store.search("homelab", "backups")) == 1
+
+
+# Checking for real names
+
+@pytest.fixture
+def gw(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "terms.yaml").write_text(TERMS)
+    return Gateway(str(private))
+
+
+def test_check_refuses_real_names_and_warns_about_architecture(gw):
+    found = notes.check(gw, [
+        ("projects/homelab/state.md", "Robin backs up to <HOST-1>"),
+        ("projects/homelab/decisions/0003-zigbee.md", "Zigbee2MQTT on channel 25"),
+        ("projects/fileserver/state.md", "Fine."),
+        ("projects/homelab/clean.md", "All placeholders: <PERSON-9>")
+    ])
+    assert [(f.path, list(f.identifiers.values()), f.architecture) for f in found] == [
+        ("projects/homelab/state.md", ["Robin"], []),
+        ("projects/homelab/decisions/0003-zigbee.md", [], ["Zigbee2MQTT"]),
+        ("projects/fileserver/state.md", ["fileserver"], [])
+    ]
+    assert not os.path.exists(gw.map_path)  # a check saves nothing
+
+
+# The repo and its hook
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                          capture_output=True, text=True)
+
+
+def test_init_and_the_pre_commit_hook(tmp_path, gw):
+    root = tmp_path / "repo"
+    data = tmp_path  # private/ is in tmp_path, from the gw fixture
+    made = notes.init(str(root), sys.executable, DISPATCHER)
+    assert made == ["a git repo", "README.md", ".gitignore", os.path.join("projects", ".gitkeep"), "the pre-commit hook"]
+    assert ".obsidian/workspace.json" in (root / ".gitignore").read_text()
+    # The hook finds the term list through DISPATCH_DATA, as the real one does through the default
+    hook = root / ".git" / "hooks" / "pre-commit"
+    hook.write_text(hook.read_text().replace("notes check", f"notes --data {data} check"))
+
+    write(root, "projects/homelab/state.md", "Robin runs it.\n")
+    git(root, "add", "-A")
+    refused = git(root, "commit", "-qm", "x")
+    assert refused.returncode != 0
+    assert "real name 'Robin'; write <PERSON-1> instead" in refused.stderr
+
+    write(root, "projects/homelab/state.md", "<PERSON-1> runs Zigbee2MQTT.\n")
+    git(root, "add", "-A")
+    allowed = git(root, "commit", "-qm", "x")
+    assert allowed.returncode == 0, allowed.stderr
+    assert "mentions Zigbee2MQTT" in allowed.stderr
+
+    assert notes.init(str(root), sys.executable, DISPATCHER) == ["the pre-commit hook"]  # leaves the rest alone
+
+def test_redact_rewrites_a_note_and_restore_puts_the_names_back(tmp_path, gw):
+    note = tmp_path / "state.md"
+    note.write_text("Robin backs up fileserver.")
+    run = lambda *args: subprocess.run([sys.executable, DISPATCHER, *args], capture_output=True, text=True)
+    redacted = run("notes", "--data", str(tmp_path), "redact", str(note))
+    assert redacted.returncode == 0, redacted.stderr
+    assert note.read_text() == "<PERSON-1> backs up <HOST-1>."
+    assert run("restore", "--data", str(tmp_path), str(note)).stdout == "Robin backs up fileserver."

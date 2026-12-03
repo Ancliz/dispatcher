@@ -12,6 +12,7 @@ services:
         required: false
     environment:
       DISPATCH_PORT: 11437
+      DISPATCH_NOTES: /notes
     ports:
       - ${DISPATCH_PORT:-11437}:11437
     # Alloy scrapes /metrics from containers with these labels, as job="dispatcher"
@@ -21,6 +22,8 @@ services:
     volumes:
       # Jobs, private term lists and file logs
       - ./data:/data
+      # The notes repo (see 'dispatcher.py notes init'); read only until answers are written back to it
+      - ${NOTES_DIR:-../memory}:/notes:ro
       # The host's timezone, so job timestamps are in local time
       - /etc/localtime:/etc/localtime:ro
       # The log config: config/logging.docker.json logs JSON to stdout for Alloy. Set LOG_CONFIG_FILE in .env to use your own

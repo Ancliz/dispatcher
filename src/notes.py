@@ -1,0 +1,350 @@
+"""The notes repo: what Claude should know about each project, kept as Markdown in git.
+
+    projects/<project>/state.md                   where the project stands now
+    projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+
+Notes hold only redacted text, with placeholders such as <HOST-1>, so they can go to Claude as they
+are; the pre-commit hook refuses real names. The Markdown files are the truth. The full-text index
+in the dispatcher's data folder is built from them, and rebuilt whenever they change.
+"""
+
+import logging, os, re, sqlite3, stat, subprocess, time
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import date
+from typing import cast
+
+import yaml
+
+import gateway
+
+log = logging.getLogger("dispatcher.notes")
+
+STATUSES = ("accepted", "superseded")
+DECISION_NAME = re.compile(r"(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
+PROJECT_NAME = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
+FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
+WORD = re.compile(r"\w+")
+
+# Words too common to say what a question is about; any decision would match them
+STOP_WORDS = frozenset("""
+a about after all also am an and any are as at be because been before but by can could did do does
+for from had has have how i if in into is it its just me my no not of on or our should so than that
+the their them then there these they this to up us was we were what when where which who why will
+with would you your
+""".split())
+
+INDEX_SCHEMA = """
+CREATE VIRTUAL TABLE decisions USING fts5(
+    title, body, project UNINDEXED, name UNINDEXED, status UNINDEXED, decided UNINDEXED,
+    tokenize = 'unicode61'
+);
+CREATE TABLE built (signature TEXT NOT NULL)
+"""
+
+GITIGNORE = """\
+# Obsidian's window layout changes on every open; the rest of .obsidian is settings worth keeping
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json"""
+
+README = """\
+# Notes
+
+What Claude should know about each project. Only redacted text goes here: placeholders such as
+<HOST-1> stand for real names, which never leave the machine. The pre-commit hook refuses a commit
+that has a real name in it, and warns about architecture terms.
+
+    projects/<project>/state.md                   where the project stands now
+    projects/<project>/decisions/NNNN-slug.md     one decision each
+
+A decision starts with YAML frontmatter:
+
+    ---
+    project: <project>
+    date: 2026-12-04
+    status: accepted        # or superseded
+    superseded_by: 0009-new-way.md   # only when superseded
+    ---
+    # The decision's title
+
+Superseded decisions stay for the record but aren't given to Claude. Link with standard Markdown,
+[like this](0007-foo.md), not [[wikilinks]], so links work everywhere. Open the folder in Obsidian
+to read and review; edit as plain Markdown. To read a note with the real names put back:
+
+    <dispatcher>/.venv/bin/python <dispatcher>/src/dispatcher.py restore projects/<project>/state.md"""
+
+HOOK = """\
+#!/bin/sh
+# Refuses a commit with real names in it; warns about architecture terms. Written by
+# 'dispatcher.py notes init'. The dispatcher's private term list decides what counts as a name.
+exec {python} {dispatcher} notes check --staged"""
+
+
+class NotesError(Exception):
+    """A note couldn't be read, or isn't as described in the module docstring. Safe to log: it never
+    contains a note's text."""
+
+
+@dataclass(frozen=True)
+class Decision:
+    project: str
+    name: str  # the file name, e.g. 0007-use-zigbee.md
+    title: str
+    decided: date
+    status: str
+    superseded_by: str | None
+    body: str
+
+    @property
+    def number(self) -> int:
+        return int(self.name[:4])
+
+
+@dataclass(frozen=True)
+class Hit:
+    """A decision found by search: enough to brief a worker."""
+    project: str
+    name: str
+    title: str
+    decided: str
+    body: str
+
+
+def parse_decision(project: str, name: str, text: str) -> Decision:
+    """A decision from its file. Raises NotesError if the name or frontmatter is wrong."""
+    named = DECISION_NAME.fullmatch(name)
+    if not named:
+        raise NotesError(f"{project}/decisions/{name}: decision files are named like 0007-short-slug.md")
+    m = FRONTMATTER.match(text)
+    if not m:
+        raise NotesError(f"{project}/decisions/{name}: it must start with YAML frontmatter between --- lines")
+    try:
+        loaded: object = yaml.safe_load(m.group(1))
+    except yaml.YAMLError as err:
+        raise NotesError(f"{project}/decisions/{name}: the frontmatter isn't valid YAML: {err}") from None
+    if not isinstance(loaded, dict):
+        raise NotesError(f"{project}/decisions/{name}: the frontmatter must be a mapping")
+    front = cast(dict[object, object], loaded)
+    where = f"{project}/decisions/{name}"
+    if front.get("project") != project:
+        raise NotesError(f"{where}: 'project' must be {project!r}, the folder it's in")
+    decided = front.get("date")
+    if not isinstance(decided, date):
+        raise NotesError(f"{where}: 'date' must be a date like 2026-12-04")
+    status = front.get("status")
+    if status not in STATUSES:
+        raise NotesError(f"{where}: 'status' must be {' or '.join(STATUSES)}")
+    superseded_by = front.get("superseded_by")
+    if superseded_by is not None and (not isinstance(superseded_by, str) or not DECISION_NAME.fullmatch(superseded_by)):
+        raise NotesError(f"{where}: 'superseded_by' must be a decision's file name, like 0009-new-way.md")
+    if status == "superseded" and superseded_by is None:
+        raise NotesError(f"{where}: a superseded decision needs 'superseded_by'")
+    body = m.group(2).strip()
+    heading = re.match(r"#\s+(.+)", body)
+    title = heading.group(1).strip() if heading else named.group(2).replace("-", " ")
+    return Decision(project, name, title, decided, str(status), superseded_by, body)
+
+
+def search_query(text: str) -> str | None:
+    """An FTS5 query matching any of the words in `text` but the most common, each quoted so nothing in
+    it is read as query syntax. None if there are no words left."""
+    words = list(dict.fromkeys(w.lower() for w in WORD.findall(text) if w.lower() not in STOP_WORDS))
+    return " OR ".join(f'"{w}"' for w in words) if words else None
+
+
+class Notes:
+    """The notes repo at `root`, with its index in `index_path`."""
+
+    def __init__(self, root: str, index_path: str):
+        self.root = root
+        self.index_path = index_path
+        self.signature: str | None = None
+
+    @property
+    def projects_dir(self) -> str:
+        return os.path.join(self.root, "projects")
+
+    def exists(self) -> bool:
+        return os.path.isdir(self.projects_dir)
+
+    def projects(self) -> list[str]:
+        """The projects, by folder name. Folders that aren't valid project names are skipped."""
+        try:
+            names = os.listdir(self.projects_dir)
+        except FileNotFoundError:
+            return []
+        except OSError as err:
+            raise NotesError(f"cannot read {self.projects_dir}: {err.strerror}") from None
+        return sorted(n for n in names if PROJECT_NAME.fullmatch(n) and os.path.isdir(os.path.join(self.projects_dir, n)))
+
+    def check_project(self, project: str) -> None:
+        if project not in self.projects():
+            raise NotesError(f"there's no project {project!r} in {self.projects_dir}")
+
+    def state(self, project: str) -> str:
+        """The project's state.md, or "" if it has none."""
+        self.check_project(project)
+        try:
+            with open(os.path.join(self.projects_dir, project, "state.md"), encoding="utf-8") as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+        except (OSError, UnicodeDecodeError) as err:
+            raise NotesError(f"cannot read {project}/state.md: {err}") from None
+
+    def decision_files(self, project: str) -> list[str]:
+        folder = os.path.join(self.projects_dir, project, "decisions")
+        try:
+            return sorted(n for n in os.listdir(folder) if n.endswith(".md"))
+        except FileNotFoundError:
+            return []
+        except OSError as err:
+            raise NotesError(f"cannot read {project}/decisions: {err.strerror}") from None
+
+    def decisions(self, project: str) -> list[Decision]:
+        """Every decision in a project, oldest first. Raises NotesError on the first bad one."""
+        self.check_project(project)
+        found: list[Decision] = []
+        for name in self.decision_files(project):
+            try:
+                with open(os.path.join(self.projects_dir, project, "decisions", name), encoding="utf-8") as f:
+                    text = f.read()
+            except (OSError, UnicodeDecodeError) as err:
+                raise NotesError(f"cannot read {project}/decisions/{name}: {err}") from None
+            found.append(parse_decision(project, name, text))
+        return found
+
+    def current_signature(self) -> str:
+        """Changes whenever a decision file is added, removed or edited."""
+        parts: list[str] = []
+        for project in self.projects():
+            for name in self.decision_files(project):
+                try:
+                    st = os.stat(os.path.join(self.projects_dir, project, "decisions", name))
+                except OSError:
+                    continue
+                parts.append(f"{project}/{name}:{st.st_mtime_ns}:{st.st_size}")
+        return "\n".join(parts)
+
+    def index(self) -> sqlite3.Connection:
+        """The index, rebuilt first if any decision changed since it was built. Raises NotesError if a
+        decision is malformed; the old index is kept until it's fixed."""
+        signature = self.current_signature()
+        os.makedirs(os.path.dirname(self.index_path) or ".", exist_ok=True)
+        db = sqlite3.connect(self.index_path)
+        try:
+            built = db.execute("SELECT signature FROM built").fetchone()
+        except sqlite3.Error:
+            built = None
+        if built is not None and built[0] == signature:
+            return db
+        db.close()
+        self.rebuild(signature)
+        return sqlite3.connect(self.index_path)
+
+    def rebuild(self, signature: str | None = None) -> int:
+        """Build the index from scratch, in a new file swapped in at the end. Returns the number of
+        decisions indexed."""
+        began = time.monotonic()
+        signature = self.current_signature() if signature is None else signature
+        everything = [d for project in self.projects() for d in self.decisions(project)]
+        os.makedirs(os.path.dirname(self.index_path) or ".", exist_ok=True)
+        temp = self.index_path + ".tmp"
+        if os.path.exists(temp):
+            os.remove(temp)
+        db = sqlite3.connect(temp)
+        try:
+            db.executescript(INDEX_SCHEMA)
+            db.executemany("INSERT INTO decisions (title, body, project, name, status, decided) VALUES (?, ?, ?, ?, ?, ?)",
+                           [(d.title, d.body, d.project, d.name, d.status, d.decided.isoformat()) for d in everything])
+            db.execute("INSERT INTO built (signature) VALUES (?)", [signature])
+            db.commit()
+        finally:
+            db.close()
+        os.replace(temp, self.index_path)
+        accepted = sum(1 for d in everything if d.status == "accepted")
+        seconds = round(time.monotonic() - began, 3)
+        # Counts only: titles and bodies never go in the log
+        log.info("indexed %d decision(s) in %d project(s), %d accepted, in %.2f s", len(everything),
+                 len(self.projects()), accepted, seconds,
+                 extra={"event": "notes_indexed", "decisions": len(everything), "accepted": accepted,
+                        "projects": len(self.projects()), "seconds": seconds})
+        return len(everything)
+
+    def search(self, project: str, text: str, limit: int = 5) -> list[Hit]:
+        """The project's accepted decisions that best match `text`, best first. Superseded decisions
+        are never returned. `text` should be redacted, like the notes, so placeholders match."""
+        self.check_project(project)
+        query = search_query(text)
+        if query is None:
+            return []
+        db = self.index()
+        try:
+            rows = db.execute(
+                "SELECT project, name, title, decided, body FROM decisions WHERE decisions MATCH ? "
+                "AND project = ? AND status = 'accepted' ORDER BY bm25(decisions, 4.0, 1.0) LIMIT ?",
+                (query, project, limit)).fetchall()
+        finally:
+            db.close()
+        hits = [Hit(*row) for row in rows]
+        log.info("found %d decision(s) in %s", len(hits), project,
+                 extra={"event": "notes_searched", "project": project, "hits": len(hits)})
+        return hits
+
+
+@dataclass(frozen=True)
+class Finding:
+    """What the check found in one file: real names (refused) and architecture terms (a warning)."""
+    path: str
+    identifiers: dict[str, str]  # the placeholder it would get -> the name, shown only on this machine
+    architecture: list[str]
+
+
+def check(gw: gateway.Gateway, files: Iterable[tuple[str, str]]) -> list[Finding]:
+    """Run the gateway over each (path, text) without saving anything: a note must already be
+    redacted. The folder and file names are checked too, as words, since they end up in briefs."""
+    found: list[Finding] = []
+    for path, text in files:
+        words = re.sub(r"\.md$|[/\\]", " ", path)
+        out = gw.redact(f"{words}\n{text}", save=False)
+        if out.replaced or out.architecture:
+            found.append(Finding(path, out.replaced, out.architecture))
+    return found
+
+
+def staged_notes(repo: str) -> list[tuple[str, str]]:
+    """The Markdown files staged in `repo`, as (path, staged text)."""
+    names = subprocess.run(["git", "-C", repo, "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
+                           check=True, capture_output=True).stdout.decode().split("\0")
+    files: list[tuple[str, str]] = []
+    for name in names:
+        if name.endswith(".md"):
+            blob = subprocess.run(["git", "-C", repo, "show", f":{name}"], check=True, capture_output=True).stdout
+            files.append((name, blob.decode("utf-8", errors="replace")))
+    return files
+
+
+def init(root: str, python: str, dispatcher: str) -> list[str]:
+    """Make `root` a notes repo: git, the folders, a README, a .gitignore and the pre-commit hook.
+    Leaves anything already there alone, except the hook, which is rewritten. Commits nothing.
+    Returns what was made."""
+    made: list[str] = []
+    os.makedirs(os.path.join(root, "projects"), exist_ok=True)
+    if not os.path.isdir(os.path.join(root, ".git")):
+        subprocess.run(["git", "init", "-q", root], check=True)
+        made.append("a git repo")
+    for name, content in [("README.md", README), (".gitignore", GITIGNORE), (os.path.join("projects", ".gitkeep"), "")]:
+        path = os.path.join(root, name)
+        if not os.path.exists(path):
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(content)
+            made.append(name)
+    hooks = subprocess.run(["git", "-C", root, "rev-parse", "--git-path", "hooks"], check=True,
+                           capture_output=True, text=True).stdout.strip()
+    hook = os.path.join(hooks if os.path.isabs(hooks) else os.path.join(root, hooks), "pre-commit")
+    os.makedirs(os.path.dirname(hook), exist_ok=True)
+    with open(hook, "w", encoding="utf-8") as f:
+        f.write(HOOK.format(python=python, dispatcher=dispatcher))
+    os.chmod(hook, os.stat(hook).st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    made.append("the pre-commit hook")
+    return made

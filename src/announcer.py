@@ -2,7 +2,7 @@
 
 announce.py decides where a message goes; this calls Home Assistant to say it there. It follows
 Home Assistant over the websocket for the satellite last spoken to, each satellite's state and the
-override dropdown, and speaks finished jobs: a quick voice question's straight after it was
+two dropdowns (where updates go, and the notes project new questions belong to), and speaks finished jobs: a quick voice question's straight after it was
 acknowledged, anything else once it's done. Messages are never logged.
 """
 
@@ -11,7 +11,7 @@ from datetime import datetime
 
 from aiohttp import web
 
-import announce, homeassistant, jobs
+import announce, homeassistant, jobs, notes
 
 # Spoken when a job fails; the error itself is in the job, for reading
 FAILED = "Sorry, I couldn't get an answer to that."
@@ -21,6 +21,12 @@ BUSY = ("listening", "processing", "responding")
 
 # The longest a follow-up waits for the satellite, in seconds, in case its state never comes back
 QUIET_WAIT = 15
+
+# The project dropdown's first option: questions that don't belong to a notes project
+NO_PROJECT = "No project"
+
+# How often the project folders are looked at again, in seconds, so a new one shows in the dropdown
+PROJECTS_EVERY = 60
 
 # Longer than any SAY: line; a cap so a long result (from echo, say) isn't read out for minutes
 LONGEST = 1000
@@ -52,8 +58,12 @@ class AnnounceError(Exception):
 
 
 class Announcer:
-    def __init__(self, args):
+    def __init__(self, args, projects=lambda: []):
+        """`projects` lists the notes projects, for the project dropdown; it may raise NotesError."""
         self.args = args
+        self.projects = projects
+        self.project_options: list[str] | None = None  # as last set in Home Assistant
+        self.lister: asyncio.Task[None] | None = None
         self.jobs: jobs.Jobs | None = None  # set once the job store exists
         self.router = announce.Router(os.path.join(args.data, "targets.yaml"))
         self.home: homeassistant.Client | None = None
@@ -75,11 +85,13 @@ class Announcer:
             pass  # logged; announcing fails until targets.yaml is fixed, and it's read again then
         self.home = homeassistant.Client(self.args.ha_url, self.args.ha_token)
         self.watcher = asyncio.create_task(self.keep_watching(), name="watcher")
+        self.lister = asyncio.create_task(self.keep_listing_projects(), name="projects")
 
     async def stop_watching(self):
-        if self.watcher:
-            self.watcher.cancel()
-            await asyncio.gather(self.watcher, return_exceptions=True)
+        tasks = [t for t in (self.watcher, self.lister) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def stop(self):
         """Cut short anything still being said, and close the connection. Called after the workers
@@ -211,29 +223,69 @@ class Announcer:
         task.add_done_callback(self.speaking.discard)
 
     async def set_options(self):
-        """Fill the override's input_select with Follow me and every sink and area, so voice targets
-        always match targets.yaml."""
-        assert self.home is not None
+        """Fill both dropdowns: where updates go, from targets.yaml, and the notes project."""
         try:
             self.router.load()
         except announce.TargetsError:
-            return  # logged by the router
-        options = self.router.options()
-        entity = self.args.override_entity
+            pass  # logged by the router
+        else:
+            await self.fill(self.args.override_entity, self.router.options(), "override", announce.FOLLOW_ME,
+                            "updates go to", "override_restored")
+        await self.set_project_options()
+
+    async def set_project_options(self):
+        """Fill the project dropdown with No project and every project in the notes repo."""
         try:
+            options = [NO_PROJECT, *self.projects()]
+        except notes.NotesError as err:
+            log.warning("couldn't list the notes projects: %s", err, extra={"event": "notes_error", "reason": str(err)})
+            return
+        # Noted even if it fails, so a missing dropdown isn't retried and logged every minute; it's
+        # tried again when Home Assistant restarts
+        self.project_options = options
+        await self.fill(self.args.project_entity, options, "project", NO_PROJECT, "the project is", "project_restored")
+
+    async def fill(self, entity, options, key, first, saying, restored_event):
+        """Set an input_select's options, then put back the choice remembered under `key`: Home
+        Assistant resets a YAML select to its first option when it restarts. Returns whether it worked."""
+        assert self.home is not None and self.jobs is not None
+        try:
+            # Home Assistant accepts set_options for a select that doesn't exist, and does nothing
+            if await self.home.state(entity) is None:
+                raise homeassistant.HomeAssistantError(f"{entity} doesn't exist; copy the package to Home Assistant")
             await self.home.call("input_select", "set_options", {"entity_id": entity, "options": options})
-            # Home Assistant resets the select to Follow me when it restarts, so put back the last choice
-            assert self.jobs is not None
-            remembered = self.jobs.recall("override")
-            if remembered in options and remembered != announce.FOLLOW_ME and await self.home.state(entity) == announce.FOLLOW_ME:
+            remembered = self.jobs.recall(key)
+            if remembered in options and remembered != first and await self.home.state(entity) == first:
                 await self.home.call("input_select", "select_option", {"entity_id": entity, "option": remembered})
-                log.info("put back the override: updates go to %s", remembered,
-                         extra={"event": "override_restored", "option": remembered})
+                log.info("put back %s: %s %s", entity, saying, remembered,
+                         extra={"event": restored_event, "option": remembered})
         except homeassistant.HomeAssistantError as err:
             log.warning("couldn't set the options of %s: %s", entity, err,
-                        extra={"event": "options_failed", "reason": str(err)})
-            return
-        log.info("set %d option(s) on %s", len(options), entity, extra={"event": "options_set", "options": len(options)})
+                        extra={"event": "options_failed", "entity": entity, "reason": str(err)})
+            return False
+        log.info("set %d option(s) on %s", len(options), entity,
+                 extra={"event": "options_set", "entity": entity, "options": len(options)})
+        return True
+
+    async def keep_listing_projects(self):
+        """Every PROJECTS_EVERY seconds, update the project dropdown if a project was added or removed."""
+        while True:
+            await asyncio.sleep(PROJECTS_EVERY)
+            try:
+                options = [NO_PROJECT, *self.projects()]
+            except notes.NotesError:
+                continue  # logged when the options are next set
+            if self.ha_connected and options != self.project_options:
+                await self.set_project_options()
+
+    def project(self):
+        """The notes project chosen in the dropdown, for a new question, or None."""
+        assert self.jobs is not None
+        chosen = self.jobs.recall("project")
+        try:
+            return chosen if chosen in self.projects() else None
+        except notes.NotesError:
+            return None
 
     async def ready(self):
         """Home Assistant is connected and has finished starting."""
@@ -252,13 +304,21 @@ class Announcer:
         self.jobs.remember("last_satellite", satellite)
 
     def changed(self, entity, state):
-        """A watched entity changed: the override, set by voice or in Home Assistant, or a satellite."""
+        """A watched entity changed: the override or the project, set by voice or in Home Assistant, or a
+        satellite."""
         assert self.jobs is not None
         if entity.startswith("assist_satellite."):
             self.satellites[entity] = state
             self.satellite_moved.set()
             return
-        if entity != self.args.override_entity or state in ("unknown", "unavailable"):
+        if state in ("unknown", "unavailable"):
+            return
+        if entity == self.args.project_entity:
+            if self.jobs.recall("project") != state:
+                log.info("new questions now go in %s", state, extra={"event": "project", "option": state})
+            self.jobs.remember("project", state)
+            return
+        if entity != self.args.override_entity:
             return
         if self.jobs.recall("override") != state:
             log.info("updates now go to %s", state, extra={"event": "override", "option": state})
@@ -295,7 +355,8 @@ class Announcer:
             began = time.monotonic()
             reason = "the connection ended"
             try:
-                await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity]), self.changed)
+                await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity, self.args.project_entity]),
+                                      self.changed)
             except homeassistant.HomeAssistantError as err:
                 reason = str(err)
             was = self.ha_connected

@@ -66,7 +66,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     approved TEXT,
     say TEXT,
     sink TEXT,
-    announced TEXT
+    announced TEXT,
+    project TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id);
 CREATE TABLE IF NOT EXISTS state (
@@ -77,7 +78,8 @@ CREATE TABLE IF NOT EXISTS state (
 """
 
 # Columns added after the first release, for databases made before them
-ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT", "sink": "TEXT", "announced": "TEXT"}
+ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT", "sink": "TEXT", "announced": "TEXT",
+                 "project": "TEXT"}
 
 
 def now_iso() -> str:
@@ -150,10 +152,11 @@ class Jobs:
         }
         return counts, oldest
 
-    def add(self, kind: str, request: str, thread: int | None = None) -> tuple[int, list[str]]:
+    def add(self, kind: str, request: str, thread: int | None = None, project: str | None = None) -> tuple[int, list[str]]:
         """Save a job and queue it, or hold it if its kind's check finds a reason to. Returns the id and
         what it's held for (empty if queued). A job without a thread starts its own, named by its id.
-        Anything the check raises is passed on, and nothing is saved."""
+        `project` is the notes project it belongs to, if any. Anything the check raises is passed on,
+        and nothing is saved."""
         if kind not in self.kinds:
             raise ValueError(f"unknown kind {kind!r}; known kinds are {', '.join(sorted(self.kinds))}")
         if thread is not None and self.get(thread) is None:
@@ -163,8 +166,9 @@ class Jobs:
         self.db.execute("BEGIN")
         try:
             job_id = self.db.execute(
-                "INSERT INTO jobs (thread, kind, status, request, created, reason) VALUES (coalesce(?, 0), ?, ?, ?, ?, ?)",
-                (thread, kind, "held" if held else "queued", request, now_iso(), ", ".join(held) or None)).lastrowid
+                "INSERT INTO jobs (thread, kind, status, request, created, reason, project) "
+                "VALUES (coalesce(?, 0), ?, ?, ?, ?, ?, ?)",
+                (thread, kind, "held" if held else "queued", request, now_iso(), ", ".join(held) or None, project)).lastrowid
             assert job_id is not None
             if thread is None:
                 self.db.execute("UPDATE jobs SET thread = id WHERE id = ?", [job_id])
@@ -176,7 +180,8 @@ class Jobs:
             self.log_held(job_id, kind, held)
         else:
             self.queue.put_nowait(job_id)
-            log.info("queued job %d (%s)", job_id, kind, extra={"event": "queued", "job": job_id, "kind": kind})
+            log.info("queued job %d (%s%s)", job_id, kind, f", {project}" if project else "",
+                     extra={"event": "queued", "job": job_id, "kind": kind, **({"project": project} if project else {})})
         return job_id, held
 
     def log_held(self, job_id: int, kind: str, held: list[str]) -> None:

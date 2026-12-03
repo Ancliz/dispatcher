@@ -6,7 +6,7 @@ testpaths = ["tests"]
 # Everything is checked normally. The modules where a type bug could leak data, send something
 # wrong to Claude, or speak in the wrong place, are checked strictly
 include = ["src", "tests"]
-strict = ["src/gateway.py", "src/homeassistant.py", "src/claude.py", "src/announce.py"]
+strict = ["src/gateway.py", "src/homeassistant.py", "src/claude.py", "src/announce.py", "src/notes.py"]
 # Shared unchanged with the other services, so it's left as it is
 ignore = ["src/logsetup.py"]
 extraPaths = ["src"]

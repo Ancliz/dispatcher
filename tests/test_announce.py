@@ -351,7 +351,8 @@ def args(tmp_path, url):
     return argparse.Namespace(
         data=str(tmp_path), ha_url=url, ha_token=TOKEN, concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
-        search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to")
+        search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
+        project_entity="input_select.claude_project", notes=str(tmp_path / "notes"))
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
@@ -362,7 +363,8 @@ def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
         (tmp_path / "targets.yaml").write_text(yaml.safe_dump(targets))
 
     async def main():
-        fake = FakeHA(states=states)
+        selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "No project"}
+        fake = FakeHA(states={**selects, **(states or {})})
         d = Dispatcher(args(tmp_path, await fake.start()))
         await d.start(None)
         try:
@@ -427,13 +429,13 @@ async def boom(request):
 def test_unannounced_kinds_stay_quiet(tmp_path):
     async def body(d, fake):
         await until(lambda: d.announcer.ha_connected)
-        await until(lambda: fake.calls)  # set_options
+        await until(lambda: len(fake.calls) == 2)  # set_options on both dropdowns
         job_id, _ = d.jobs.add("redact", "hello")
         await until(lambda: d.jobs.get(job_id)["status"] == "done")
         await asyncio.sleep(0.1)
         return len(fake.calls), d.jobs.get(job_id)["announced"]
 
-    assert run_dispatcher(tmp_path, body) == (1, None)
+    assert run_dispatcher(tmp_path, body) == (2, None)
 
 
 def post(d, body):
@@ -536,7 +538,7 @@ def test_the_override_is_put_back_after_home_assistant_restarts(tmp_path):
     # Home Assistant restarted meanwhile, so the select is back on its first option
     async def second(d, fake):
         await until(lambda: fake.states["input_select.claude_updates_to"] == "Porch speaker")
-        return [c[1] for c in fake.calls]
+        return [c[1] for c in fake.calls if c[2]["entity_id"] == "input_select.claude_updates_to"]
     (tmp_path / "private" / "terms.yaml").unlink()
     (tmp_path / "private").rmdir()
     assert run_dispatcher(tmp_path, second, states={"input_select.claude_updates_to": "Follow me"}) == ["set_options", "select_option"]
@@ -704,3 +706,82 @@ def test_voice_choosing_where_updates_go(tmp_path):
         "Okay, Claude's updates will follow you.",
         400
     ]
+
+# The notes project
+
+def projects(tmp_path, *names):
+    for name in names:
+        (tmp_path / "notes" / "projects" / name).mkdir(parents=True)
+
+
+def test_the_project_dropdown_lists_the_notes_projects(tmp_path):
+    projects(tmp_path, "homelab", "garden")
+
+    async def body(d, fake):
+        await until(lambda: any(c[2]["entity_id"] == "input_select.claude_project" for c in fake.calls))
+        return [c[2]["options"] for c in fake.calls if c[2]["entity_id"] == "input_select.claude_project"][0]
+
+    assert run_dispatcher(tmp_path, body) == ["No project", "garden", "homelab"]
+
+
+def test_a_voice_question_belongs_to_the_chosen_project(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        await say(d, action="ask", request="why is the sky blue")
+        await fake.change("input_select.claude_project", "homelab")
+        await until(lambda: d.jobs.recall("project") == "homelab")
+        await say(d, action="ask", request="when do backups run")
+        await fake.change("input_select.claude_project", "No project")
+        await until(lambda: d.jobs.recall("project") == "No project")
+        await say(d, action="ask", request="what's for dinner")
+        return [d.jobs.get(n)["project"] for n in (1, 2, 3)]
+
+    assert run_dispatcher(tmp_path, body, states={"input_select.claude_project": "No project"}) == [None, "homelab", None]
+
+
+def test_the_project_is_put_back_after_home_assistant_restarts(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def first(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        await fake.change("input_select.claude_project", "homelab")
+        await until(lambda: d.jobs.recall("project") == "homelab")
+    run_dispatcher(tmp_path, first, states={"input_select.claude_project": "No project"})
+
+    async def second(d, fake):
+        await until(lambda: fake.states["input_select.claude_project"] == "homelab")
+        return True
+    (tmp_path / "private" / "terms.yaml").unlink()
+    (tmp_path / "private").rmdir()
+    assert run_dispatcher(tmp_path, second, states={"input_select.claude_project": "No project"})
+
+
+def test_a_job_can_name_a_project(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        class Request:
+            def __init__(self, body):
+                self.body = body
+
+            async def read(self):
+                return json.dumps(self.body).encode()
+
+        good = await d.add_job(Request({"kind": "echo", "request": "hi", "project": "homelab"}))
+        bad = await d.add_job(Request({"kind": "echo", "request": "hi", "project": "nope"}))
+        return good.status, d.jobs.get(1)["project"], bad.status, json.loads(bad.body)["error"]
+
+    good, project, bad, error = run_dispatcher(tmp_path, body)
+    assert (good, project, bad) == (202, "homelab", 400)
+    assert "no project 'nope'" in error
+
+def test_a_missing_dropdown_is_reported_not_filled(tmp_path, caplog):
+    async def body(d, fake):
+        del fake.states["input_select.claude_project"]
+        await until(lambda: d.announcer.ha_connected)
+        await until(lambda: "claude_project doesn't exist" in caplog.text)
+        return [c[2]["entity_id"] for c in fake.calls]
+
+    assert run_dispatcher(tmp_path, body) == ["input_select.claude_updates_to"]
