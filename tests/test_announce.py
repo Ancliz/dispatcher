@@ -1,0 +1,455 @@
+"""Choosing where to speak, and speaking there, against a fake Home Assistant. All names are made up."""
+
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
+import argparse, asyncio, json, os, time
+from datetime import time as clock
+
+import pytest
+import yaml
+from aiohttp import web
+
+import announce, ha, jobs
+from dispatcher import Dispatcher
+
+TOKEN = "fake-token"
+
+TARGETS = {
+    "sinks": [
+        {"name": "Study satellite", "kind": "satellite", "entity": "assist_satellite.study", "area": "Study"},
+        {"name": "Den satellite", "kind": "satellite", "entity": "assist_satellite.den", "area": "Den"},
+        {"name": "Den speaker", "kind": "media_player", "entity": "media_player.den", "area": "Den",
+         "aliases": ["the big speaker"], "announce": True},
+        {"name": "Porch speaker", "kind": "media_player", "entity": "media_player.porch", "tts": "tts.other"},
+        {"name": "Phone", "kind": "phone", "entity": "notify.mobile_app_phone"},
+        {"name": "Phone notification", "kind": "notify", "entity": "notify.mobile_app_phone"}
+    ],
+    "areas": {"Den": "Den speaker"},
+    "default": "Phone"
+}
+
+
+def router(tmp_path, targets=TARGETS):
+    path = tmp_path / "targets.yaml"
+    path.write_text(yaml.safe_dump(targets))
+    r = announce.Router(str(path))
+    r.load()
+    return r
+
+
+NOON = clock(12, 0)
+
+
+# Choosing a sink
+
+def test_default_when_nothing_is_known(tmp_path):
+    choice = router(tmp_path).resolve(None, None, NOON)
+    assert (choice.sink.name, choice.reason) == ("Phone", "default")
+
+
+def test_the_area_of_the_last_satellite_wins(tmp_path):
+    choice = router(tmp_path).resolve("Follow me", "assist_satellite.den", NOON)
+    assert (choice.sink.name, choice.reason) == ("Den speaker", "area")
+
+
+def test_a_satellite_in_an_area_without_a_preferred_sink_speaks_itself(tmp_path):
+    choice = router(tmp_path).resolve(None, "assist_satellite.study", NOON)
+    assert (choice.sink.name, choice.reason) == ("Study satellite", "satellite")
+
+
+def test_an_unlisted_satellite_falls_back_to_the_default(tmp_path):
+    assert router(tmp_path).resolve(None, "assist_satellite.attic", NOON).reason == "default"
+
+
+def test_the_override_beats_the_satellite(tmp_path):
+    r = router(tmp_path)
+    assert r.resolve("Porch speaker", "assist_satellite.den", NOON).sink.name == "Porch speaker"
+    assert r.resolve("the-big speaker", None, NOON).sink.name == "Den speaker"  # an alias, loosely spelled
+    assert r.resolve("den", None, NOON).sink.name == "Den speaker"  # an area: its preferred sink
+    assert r.resolve("study", None, NOON).sink.name == "Study satellite"  # an area without one
+
+
+def test_an_unknown_override_is_ignored(tmp_path):
+    choice = router(tmp_path).resolve("Garage", "assist_satellite.study", NOON)
+    assert choice.reason == "satellite"
+
+
+def test_quiet_hours_send_a_notification_instead(tmp_path):
+    r = router(tmp_path, {**TARGETS, "quiet_hours": {"start": "22:00", "end": "07:00", "sink": "Phone notification"}})
+    assert r.resolve(None, "assist_satellite.den", clock(23, 30)).reason == "quiet"
+    assert r.resolve(None, "assist_satellite.den", clock(6, 59)).sink.name == "Phone notification"
+    assert r.resolve(None, "assist_satellite.den", clock(7, 0)).reason == "area"
+    # A notification is already quiet, so it's kept, with its reason
+    assert r.resolve("Phone notification", None, clock(23, 0)).reason == "override"
+
+
+def test_quiet_hours_within_one_day(tmp_path):
+    quiet = announce.Quiet(clock(13, 0), clock(15, 0), "x")
+    assert quiet.active(clock(14, 0)) and not quiet.active(clock(15, 0)) and not quiet.active(clock(12, 0))
+
+
+def test_unquoted_times_in_yaml(tmp_path):
+    path = tmp_path / "targets.yaml"
+    path.write_text(yaml.safe_dump(TARGETS) + "quiet_hours: {start: 22:00, end: 7:30, sink: Phone}\n")
+    r = announce.Router(str(path))
+    r.load()
+    assert (r.targets.quiet.start, r.targets.quiet.end) == (clock(22, 0), clock(7, 30))
+
+
+def test_options_list_every_sink_and_area_once(tmp_path):
+    assert router(tmp_path).options() == ["Follow me", "Study satellite", "Den satellite", "Den speaker",
+                                          "Porch speaker", "Phone", "Phone notification", "Den", "Study"]
+
+
+# Checking targets.yaml
+
+@pytest.mark.parametrize("change, message", [
+    ({"default": "Nowhere"}, "default names 'Nowhere'"),
+    ({"areas": {"Den": "Nowhere"}}, "isn't a sink"),
+    ({"areas": {"Phone": "Den speaker"}}, "also the name of sink"),
+    ({"sinks": []}, "at least one sink"),
+    ({"sinks": [{"name": "A", "kind": "radio", "entity": "media_player.a"}]}, "kind must be one of"),
+    ({"sinks": [{"name": "A", "kind": "satellite", "entity": "media_player.a"}]}, "must be assist_satellite"),
+    ({"sinks": [{"name": "A", "kind": "phone", "entity": "notify.a", "announce": True}]}, "only applies to media_player"),
+    ({"sinks": [{"name": "A", "kind": "phone", "entity": "notify.a", "colour": "red"}]}, "unknown keys: colour"),
+    ({"sinks": [{"name": "A", "kind": "phone", "entity": "notify.a"},
+                {"name": "B", "kind": "phone", "entity": "notify.b", "aliases": ["a"]}], "default": "A"},
+     "already used by sink 'A'"),
+    ({"quiet_hours": {"start": "late", "end": "07:00", "sink": "Phone"}}, "must be a time"),
+    ({"volume": 5}, "unknown sections: volume")
+])
+def test_mistakes_are_refused(tmp_path, change, message):
+    path = tmp_path / "targets.yaml"
+    path.write_text(yaml.safe_dump({**TARGETS, **change}))
+    with pytest.raises(announce.TargetsError, match=message):
+        announce.Router(str(path)).load()
+
+
+def test_a_missing_file_is_refused(tmp_path):
+    with pytest.raises(announce.TargetsError, match="copy config/targets.example.yaml"):
+        announce.Router(str(tmp_path / "targets.yaml")).load()
+
+
+def test_changes_are_picked_up(tmp_path):
+    r = router(tmp_path)
+    assert not r.load()
+    (tmp_path / "targets.yaml").write_text(yaml.safe_dump({**TARGETS, "default": "Porch speaker"}))
+    os.utime(tmp_path / "targets.yaml", (1, 1))
+    assert r.load() and r.resolve(None, None, NOON).sink.name == "Porch speaker"
+
+
+def test_the_example_is_valid():
+    path = os.path.join(os.path.dirname(__file__), "..", "config", "targets.example.yaml")
+    announce.Router(path).load()
+
+
+# How each kind is called
+
+def test_calls(tmp_path):
+    t = router(tmp_path).targets
+    assert announce.call(t.sink("Study satellite"), "hi", t.tts) == (
+        "assist_satellite", "announce", {"entity_id": "assist_satellite.study", "message": "hi"})
+    assert announce.call(t.sink("Den speaker"), "a b&c", t.tts) == ("media_player", "play_media", {
+        "entity_id": "media_player.den", "announce": True, "media_content_type": "music",
+        "media_content_id": "media-source://tts/tts.chatterbox?message=a%20b%26c"})
+    assert announce.call(t.sink("Porch speaker"), "hi", t.tts) == (
+        "tts", "speak", {"entity_id": "tts.other", "media_player_entity_id": "media_player.porch", "message": "hi"})
+    assert announce.call(t.sink("Phone"), "hi", t.tts) == (
+        "notify", "mobile_app_phone", {"message": "TTS", "data": {"tts_text": "hi"}})
+    assert announce.call(t.sink("Phone notification"), "hi", t.tts, "Doorbell") == (
+        "notify", "mobile_app_phone", {"title": "Doorbell", "message": "hi"})
+
+
+# A fake Home Assistant
+
+class FakeHA:
+    """Answers REST service calls and state reads, and the websocket commands the watcher sends.
+    Records every service call. `push()` sends an event to connected watchers."""
+
+    def __init__(self, states=None, running=True):
+        self.calls = []
+        self.states = states or {}
+        self.running = running
+        self.sockets = []
+        self.fail = None  # an HTTP status to answer service calls with
+
+    async def service(self, request):
+        assert request.headers["Authorization"] == f"Bearer {TOKEN}"
+        if self.fail:
+            return web.Response(status=self.fail, text="Service not found.")
+        self.calls.append((request.match_info["domain"], request.match_info["service"], await request.json()))
+        return web.json_response([])
+
+    async def state(self, request):
+        entity_id = request.match_info["entity_id"]
+        if entity_id not in self.states:
+            return web.json_response({"message": "Entity not found."}, status=404)
+        return web.json_response({"entity_id": entity_id, "state": self.states[entity_id]})
+
+    async def websocket(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "auth_required"})
+        auth = await ws.receive_json()
+        if auth.get("access_token") != TOKEN:
+            await ws.send_json({"type": "auth_invalid"})
+            await ws.close()
+            return ws
+        await ws.send_json({"type": "auth_ok"})
+        self.sockets.append(ws)
+        async for message in ws:
+            command = json.loads(message.data)
+            if command["type"] == "get_config":
+                result = {"state": "RUNNING" if self.running else "NOT_RUNNING"}
+                await ws.send_json({"id": command["id"], "type": "result", "success": True, "result": result})
+            else:
+                await ws.send_json({"id": command["id"], "type": "result", "success": True, "result": None})
+        self.sockets.remove(ws)
+        return ws
+
+    async def push(self, n, event):
+        for ws in self.sockets:
+            await ws.send_json({"id": n, "type": "event", "event": event})
+
+    async def wake(self, entity_id, old="idle", new="processing"):
+        await self.push(1, {"event_type": "state_changed", "data": {
+            "entity_id": entity_id, "old_state": {"state": old}, "new_state": {"state": new}}})
+
+    async def start(self):
+        app = web.Application()
+        app.router.add_post("/api/services/{domain}/{service}", self.service)
+        app.router.add_get("/api/states/{entity_id}", self.state)
+        app.router.add_get("/api/websocket", self.websocket)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        self.url = f"http://127.0.0.1:{self.runner.addresses[0][1]}"
+        return self.url
+
+    async def stop(self):
+        for ws in list(self.sockets):
+            await ws.close()
+        await self.runner.cleanup()
+
+
+async def until(condition, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        await asyncio.sleep(0.01)
+
+
+# The client
+
+def test_http_url():
+    assert ha.http_url("ws://ha.example:8123/api/websocket") == "http://ha.example:8123"
+    assert ha.http_url("https://ha.example/") == "https://ha.example"
+
+
+def test_client_calls_and_reads():
+    async def main():
+        fake = FakeHA(states={"input_select.x": "Den"})
+        client = ha.Client(await fake.start(), TOKEN)
+        try:
+            await client.call("tts", "speak", {"message": "hi"})
+            state, missing = await client.state("input_select.x"), await client.state("input_select.y")
+            fake.fail = 400
+            with pytest.raises(ha.HomeAssistantError, match="HTTP 400: Service not found"):
+                await client.call("notify", "nothing", {})
+        finally:
+            await client.close()
+            await fake.stop()
+        return fake.calls, state, missing
+
+    calls, state, missing = asyncio.run(main())
+    assert calls == [("tts", "speak", {"message": "hi"})]
+    assert (state, missing) == ("Den", None)
+
+
+def test_watch_reports_satellites_that_start_processing():
+    async def main():
+        fake = FakeHA()
+        # A short timeout, to show it only limits requests, not how long the websocket stays open
+        client = ha.Client(await fake.start(), TOKEN, timeout=0.5)
+        ready, heard = [], []
+
+        async def on_ready():
+            ready.append(True)
+        task = asyncio.create_task(client.watch(on_ready, heard.append))
+        try:
+            await until(lambda: ready)
+            await asyncio.sleep(0.8)
+            await fake.wake("assist_satellite.den")
+            await fake.wake("assist_satellite.den", old="processing", new="processing")  # an attribute change
+            await fake.wake("assist_satellite.den", old="processing", new="responding")
+            await fake.wake("light.den")
+            await fake.wake("assist_satellite.study")
+            await until(lambda: len(heard) == 2)
+            await fake.stop()
+            with pytest.raises(ha.HomeAssistantError):
+                await asyncio.wait_for(task, 5)
+        finally:
+            task.cancel()
+            await client.close()
+        return heard
+
+    assert asyncio.run(main()) == ["assist_satellite.den", "assist_satellite.study"]
+
+
+def test_watch_waits_for_home_assistant_to_start():
+    async def main():
+        fake = FakeHA(running=False)
+        client = ha.Client(await fake.start(), TOKEN)
+        ready = []
+
+        async def on_ready():
+            ready.append(True)
+        task = asyncio.create_task(client.watch(on_ready, lambda _: None))
+        try:
+            await until(lambda: fake.sockets)
+            await asyncio.sleep(0.2)
+            before = list(ready)
+            await fake.push(2, {"event_type": "homeassistant_started", "data": {}})
+            await until(lambda: ready)
+        finally:
+            task.cancel()
+            await client.close()
+            await fake.stop()
+        return before
+
+    assert asyncio.run(main()) == []
+
+
+# The dispatcher, end to end
+
+def args(tmp_path, url):
+    return argparse.Namespace(
+        data=str(tmp_path), ha_url=url, ha_token=TOKEN, concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
+        quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
+        search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to")
+
+
+def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
+    """Start a dispatcher against a fake Home Assistant, run `body(dispatcher, fake)`, and stop."""
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "terms.yaml").write_text("identifiers: {}\n")
+    if targets is not None:
+        (tmp_path / "targets.yaml").write_text(yaml.safe_dump(targets))
+
+    async def main():
+        fake = FakeHA(states=states)
+        d = Dispatcher(args(tmp_path, await fake.start()))
+        await d.start(None)
+        try:
+            return await body(d, fake)
+        finally:
+            await d.stop(None)
+            await fake.stop()
+    return asyncio.run(main())
+
+
+def test_options_are_set_when_home_assistant_is_ready(tmp_path):
+    async def body(d, fake):
+        await until(lambda: fake.calls)
+        return fake.calls[0]
+
+    domain, service, data = run_dispatcher(tmp_path, body)
+    assert (domain, service, data["entity_id"]) == ("input_select", "set_options", "input_select.claude_updates_to")
+    assert data["options"][0] == "Follow me" and "Den" in data["options"]
+
+
+def test_a_finished_job_is_spoken_where_you_last_were(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        await fake.wake("assist_satellite.den")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.den")
+        job_id, _ = d.jobs.add("echo", "the answer")
+        await until(lambda: d.jobs.get(job_id)["announced"])
+        return fake.calls[-1], d.jobs.get(job_id)
+
+    (domain, service, data), job = run_dispatcher(tmp_path, body, states={"input_select.claude_updates_to": "Follow me"})
+    assert (domain, service, data["entity_id"]) == ("media_player", "play_media", "media_player.den")
+    assert data["media_content_id"].endswith("message=the%20answer")
+    assert job["sink"] == "Den speaker"
+
+
+def test_the_last_satellite_survives_a_restart(tmp_path):
+    async def first(d, fake):
+        await until(lambda: d.ha_connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.jobs.recall("last_satellite"))
+    run_dispatcher(tmp_path, first)
+    store = jobs.Jobs(str(tmp_path / "jobs.db"), {}, 1)
+    assert store.recall("last_satellite") == "assist_satellite.study"
+
+
+def test_a_failed_job_says_so(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        d.jobs.kinds["boom"] = jobs.Kind(boom, announce=True)
+        job_id, _ = d.jobs.add("boom", "anything")
+        await until(lambda: d.jobs.get(job_id)["announced"])
+        return fake.calls[-1]
+
+    _, _, data = run_dispatcher(tmp_path, body)
+    assert data["data"]["tts_text"] == "Sorry, I couldn't get an answer to that."
+
+
+async def boom(request):
+    raise jobs.JobError("nope")
+
+
+def test_unannounced_kinds_stay_quiet(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        await until(lambda: fake.calls)  # set_options
+        job_id, _ = d.jobs.add("redact", "hello")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        await asyncio.sleep(0.1)
+        return len(fake.calls), d.jobs.get(job_id)["announced"]
+
+    assert run_dispatcher(tmp_path, body) == (1, None)
+
+
+def post(d, body):
+    """Call the /announce handler directly with a JSON body."""
+    class Request:
+        async def read(self):
+            return json.dumps(body).encode()
+    return d.announce_request(Request())
+
+
+def test_announce_endpoint(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        followed = await post(d, {"message": "dinner's ready"})
+        asked = await post(d, {"message": "hi", "sink": "porch_speaker", "title": "x"})
+        unknown = await post(d, {"message": "hi", "sink": "Garage"})
+        empty = await post(d, {"message": " "})
+        return [(r.status, json.loads(r.body)) for r in (followed, asked, unknown, empty)], fake.calls[-1]
+
+    responses, last = run_dispatcher(tmp_path, body, states={"input_select.claude_updates_to": "Study"})
+    assert responses[0] == (200, {"sink": "Study satellite", "reason": "override"})
+    assert responses[1] == (200, {"sink": "Porch speaker", "reason": "asked"})
+    assert responses[2][0] == 404 and responses[3][0] == 400
+    assert last[0:2] == ("tts", "speak")
+
+
+def test_announce_without_targets(tmp_path):
+    async def body(d, fake):
+        r = await post(d, {"message": "hi"})
+        return r.status, json.loads(r.body)["error"]
+
+    status, error = run_dispatcher(tmp_path, body, targets=None)
+    assert status == 503 and "targets.yaml doesn't exist" in error
+
+
+def test_home_assistant_refusing_is_reported(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.ha_connected)
+        fake.fail = 500
+        r = await post(d, {"message": "hi"})
+        return r.status
+
+    assert run_dispatcher(tmp_path, body) == 502

@@ -28,9 +28,11 @@ class Kind:
     """What a kind of job does. `run` takes the request text and returns the result, as text or an
     Outcome; raising fails the job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
     when the job is added and again just before it runs, unless it was approved. Raising from it
-    refuses the job when it's added and fails it when it's about to run."""
+    refuses the job when it's added and fails it when it's about to run. `announce` passes each job that
+    ends done or failed to the store's `on_finish`."""
     run: Callable[[str], Coroutine[Any, Any, str | Outcome]]
     check: Callable[[str], list[str]] | None = None
+    announce: bool = False  # whether a finished (done or failed) job is spoken
 
 
 class JobError(Exception):
@@ -58,13 +60,20 @@ CREATE TABLE IF NOT EXISTS jobs (
     finished TEXT,
     reason TEXT,
     approved TEXT,
-    say TEXT
+    say TEXT,
+    sink TEXT,
+    announced TEXT
 );
-CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id)
+CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id);
+CREATE TABLE IF NOT EXISTS state (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated TEXT NOT NULL
+)
 """
 
 # Columns added after the first release, for databases made before them
-ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT"}
+ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT", "sink": "TEXT", "announced": "TEXT"}
 
 
 def now_iso() -> str:
@@ -75,8 +84,10 @@ def now_iso() -> str:
 class Jobs:
     """The store and the worker pool. Every method runs on the event loop's thread."""
 
-    def __init__(self, path: str, kinds: dict[str, Kind], concurrency: int):
+    def __init__(self, path: str, kinds: dict[str, Kind], concurrency: int,
+                 on_finish: Callable[[dict[str, Any]], None] | None = None):
         self.kinds = kinds
+        self.on_finish = on_finish
         self.concurrency = concurrency
         self.db = sqlite3.connect(path, isolation_level=None)  # autocommit; each statement is atomic
         self.db.row_factory = sqlite3.Row
@@ -94,6 +105,20 @@ class Jobs:
     def get(self, job_id: int) -> dict[str, Any] | None:
         row = self.db.execute("SELECT * FROM jobs WHERE id = ?", [job_id]).fetchone()
         return dict(row) if row else None
+
+    def remember(self, key: str, value: str) -> None:
+        """Keep a small value, such as the satellite last spoken to, across restarts."""
+        self.db.execute("INSERT INTO state (key, value, updated) VALUES (?, ?, ?) "
+                        "ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated = excluded.updated",
+                        (key, value, now_iso()))
+
+    def recall(self, key: str) -> str | None:
+        row = self.db.execute("SELECT value FROM state WHERE key = ?", [key]).fetchone()
+        return row["value"] if row else None
+
+    def announced(self, job_id: int, sink: str) -> None:
+        """Note where a job's answer was spoken."""
+        self.db.execute("UPDATE jobs SET sink = ?, announced = ? WHERE id = ?", (sink, now_iso(), job_id))
 
     def latest(self, *statuses: str) -> dict[str, Any] | None:
         """The newest job, or the newest with one of `statuses`."""
@@ -293,11 +318,22 @@ class Jobs:
                say: str | None = None) -> None:
         self.db.execute("UPDATE jobs SET status = ?, result = ?, say = ?, error = ?, finished = ? WHERE id = ?",
                         (status, result, say, error, now_iso(), job_id))
+        if self.on_finish is None or status not in ("done", "failed"):
+            return
+        job = self.get(job_id)
+        assert job is not None
+        kind = self.kinds.get(job["kind"])
+        if kind is not None and kind.announce:
+            try:
+                self.on_finish(job)
+            except Exception:
+                log.exception("couldn't pass on finished job %d", job_id, extra={"event": "finish_hook_failed", "job": job_id})
 
 
 def echo(seconds: float) -> Kind:
-    """A test kind: waits, then returns the request unchanged."""
+    """A test kind: waits, then returns the request unchanged. Its result is announced, so it tests
+    the whole path to a speaker without Claude."""
     async def run(request: str) -> str:
         await asyncio.sleep(seconds)
         return request
-    return Kind(run)
+    return Kind(run, announce=True)

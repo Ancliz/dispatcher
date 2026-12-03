@@ -3,10 +3,10 @@ pythonpath = ["src"]
 testpaths = ["tests"]
 
 [tool.pyright]
-# Everything is checked normally. The modules where a type bug could leak data, or send something
-# wrong to Claude, are checked strictly
+# Everything is checked normally. The modules where a type bug could leak data, send something
+# wrong to Claude, or speak in the wrong place, are checked strictly
 include = ["src", "tests"]
-strict = ["src/gateway.py", "src/ha.py", "src/claude.py"]
+strict = ["src/gateway.py", "src/ha.py", "src/claude.py", "src/announce.py"]
 # Shared unchanged with the other services, so it's left as it is
 ignore = ["src/logsetup.py"]
 extraPaths = ["src"]

@@ -5,14 +5,16 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.6. It queues questions, redacts them, holds those that mention your architecture, asks
-Claude and keeps the answer with a short line to speak. Announcing answers comes next.
+Version 0.0.7. It queues questions, redacts them, holds those that mention your architecture, asks
+Claude, and speaks a short answer on the speaker nearest you. Home Assistant config for asking by
+voice comes next.
 
 ## Setting up
 
 ```sh
 cp .env.example .env
 mkdir -p data/private && cp config/terms.example.yaml data/private/terms.yaml  # then fill in your own
+cp config/targets.example.yaml data/targets.yaml                               # and your speakers
 docker compose up -d --build
 curl http://localhost:11437/health
 curl http://localhost:11437/metrics
@@ -46,7 +48,8 @@ Kinds:
 - `quick` asks a fast model (`claude-haiku-5-5` at low effort, by default).
 - `think` asks a bigger one (`claude-opus-5-5` at high effort, by default), for planning and harder
   questions.
-- `echo` waits `DISPATCH_ECHO_SECONDS`, then returns its request. It's for testing the queue.
+- `echo` waits `DISPATCH_ECHO_SECONDS`, then returns its request, which is announced. It's for
+  testing the queue and the speakers without Claude.
 - `redact` returns exactly what would be sent to Claude, with its placeholders saved. It goes through
   the same hold as `quick` and `think`, so it's for testing those.
 
@@ -80,6 +83,52 @@ Every approval is logged as a warning.
 
 A queued job is checked again just before it runs, in case the term list changed, unless it was
 approved. If the gateway can't run, such jobs are refused with a 503 and nothing is queued.
+
+## Announcing
+
+When a `quick`, `think` or `echo` job finishes, its `say` line (or, for `echo`, its result) is spoken
+in the room you're in. A failed job says "Sorry, I couldn't get an answer to that"; the reason is in
+the job's `error`. The job's `sink` and `announced` record where and when it was said. This needs
+`HA_URL`, `HA_TOKEN` and `data/targets.yaml` (see
+[config/targets.example.yaml](config/targets.example.yaml)), which lists every sink and area.
+
+A sink is chosen when the answer is ready, not when you ask:
+
+1. **The override**, `input_select.claude_updates_to` (`DISPATCH_OVERRIDE_ENTITY`), if it's set to a
+   sink or an area rather than "Follow me". The dispatcher fills its options from `targets.yaml`
+   whenever it connects to Home Assistant (so after Home Assistant restarts too) and whenever the
+   file changes, so voice targets always match. Create it in Home Assistant as a dropdown with the
+   one option "Follow me".
+2. **The area of the satellite you last spoke to**, through that area's preferred sink in `areas`,
+   or else the satellite itself. Any command counts, not only those for Claude: the dispatcher
+   follows Home Assistant over the websocket and notes each satellite that starts processing a
+   command. The last one is kept in `jobs.db`, so it survives restarts of either, and it never
+   expires. A satellite not listed in `targets.yaml` has no known area, so the default is used.
+3. **The default** sink.
+
+During `quiet_hours`, if set, anything that would make a sound goes to the quiet sink instead,
+usually a plain phone notification.
+
+| Kind | How it's said |
+| --- | --- |
+| `satellite` | `assist_satellite.announce` |
+| `media_player` | `tts.speak` through the `tts` entity; with `announce: true`, `media_player.play_media` as an announcement, which ducks and resumes what's playing |
+| `phone` | A companion-app notification that the phone reads aloud (Android) |
+| `notify` | A plain notification |
+
+Anything else can use the same routing, such as a Home Assistant automation that should speak
+"wherever I am":
+
+```sh
+curl -X POST localhost:11437/announce -d '{"message": "The washing is done"}'
+# On one sink, alias or area; the override and quiet hours don't apply
+curl -X POST localhost:11437/announce -d '{"message": "Testing", "sink": "Study"}'
+```
+
+It answers `{"sink": ..., "reason": ...}`, where the reason is `override`, `area`, `satellite`,
+`default`, `quiet` or `asked`. `title` sets a `notify` sink's notification title (default "Claude").
+It answers 404 for an unknown sink, 503 if announcing isn't set up or `targets.yaml` is wrong, and
+502 if Home Assistant refused or couldn't be reached. An announcement that fails isn't tried again.
 
 ## Redaction
 
@@ -195,6 +244,17 @@ prometheus.scrape "dispatcher" {
 | `learn_reset` | warning | `learned.json` couldn't be read, so it was started afresh |
 | `gateway_error` | error | `reason`; nothing can be sent until it's fixed. Logged once per new problem |
 | `gateway_ok` | info | The gateway works again after an error |
+| `announced` | info | `sink`, `sink_kind`, `reason` (override, area, satellite, default, quiet or asked), `seconds` (for a satellite, until it finished speaking), `chars`; never the message |
+| `announce_failed` | error | `reason`, `sink` if one was chosen |
+| `heard` | info | `satellite`: a different satellite than last time started processing a command |
+| `unknown_override` | warning | The override is set to something not in `targets.yaml`, so it's ignored |
+| `targets` | info | `sinks`, `areas`, `quiet`: `targets.yaml` was read |
+| `targets_error` | error | `reason`; nothing can be announced until it's fixed. Logged once per new problem |
+| `options_set` | info | `options`: the override's options were filled from `targets.yaml` |
+| `options_failed` | warning | `reason`; usually the override's input_select doesn't exist |
+| `ha_connected` | info | Following Home Assistant over the websocket |
+| `ha_starting` | info | Connected while Home Assistant is still starting; the options are set once it has |
+| `ha_lost` | warning | `reason`; reconnecting, backing off from 5 s to a minute. Logged when the problem changes |
 | `started` | info | `workers`, `waiting` |
 | `requeued` | warning | `count`, jobs that were running when the service stopped |
 | `interrupted` | warning | `count`, jobs still running at shutdown |
@@ -232,9 +292,9 @@ Left out on purpose:
 
 | Folder | What's in it |
 | --- | --- |
-| `src/` | The service: `dispatcher.py` (HTTP and the command line), `jobs.py`, `gateway.py`, `logsetup.py` |
+| `src/` | The service: `dispatcher.py` (HTTP and the command line), `jobs.py`, `gateway.py`, `ha.py`, `claude.py`, `announce.py`, `logsetup.py` |
 | `tests/` | pytest tests, with made-up data only |
-| `config/` | Log configs and the example term list |
+| `config/` | Log configs, and the example term list and targets |
 | `grafana/` | The dashboard |
 | `data/` | Jobs, private files and logs; never committed |
 
@@ -242,7 +302,7 @@ Left out on purpose:
 conda env create -p .venv -f environment.yml
 .venv/bin/python src/dispatcher.py --data ./data
 .venv/bin/python -m pytest
-.venv/bin/pyright  # type checks: strict for gateway, ha and claude; logsetup.py is skipped
+.venv/bin/pyright  # type checks: strict for gateway, ha, claude and announce; logsetup.py is skipped
 ```
 
 `logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer and chatterbox-stream-shim.

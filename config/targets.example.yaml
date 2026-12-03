@@ -1,0 +1,49 @@
+# Copy to data/targets.yaml and fill in your own. These values are made up.
+# Where spoken answers go. Read again whenever it changes. Names, aliases and areas ignore case and
+# "-", "_" and spaces, and no two may be the same.
+
+# The text-to-speech entity for media_player sinks, unless a sink names its own
+tts: tts.chatterbox
+
+# Anywhere that can say something. kind is one of:
+#   satellite     a voice satellite, through assist_satellite.announce
+#   media_player  a speaker, through tts.speak; with "announce: true", through media_player.play_media
+#                 as an announcement, which ducks and resumes what's playing (check the player supports it)
+#   phone         a companion-app notification read aloud (Android)
+#   notify        a plain notification, for quiet hours
+# area ties a satellite to a room; aliases are other names to use by voice ("send updates to ...").
+sinks:
+  - name: Study satellite
+    kind: satellite
+    entity: assist_satellite.study
+    area: Study
+  - name: Lounge satellite
+    kind: satellite
+    entity: assist_satellite.lounge
+    area: Lounge
+  - name: Lounge soundbar
+    kind: media_player
+    entity: media_player.lounge_soundbar
+    area: Lounge
+    aliases: [soundbar, TV]
+    announce: true
+  - name: Phone
+    kind: phone
+    entity: notify.mobile_app_example_phone
+    aliases: [my phone]
+  - name: Phone notification
+    kind: notify
+    entity: notify.mobile_app_example_phone
+
+# Each area's preferred sink. An area that isn't listed speaks on the satellite you talked to.
+areas:
+  Lounge: Lounge soundbar
+
+# Used when no satellite has been spoken to yet, or the last one isn't listed above
+default: Phone
+
+# Optional. Between these times, anything that would make a sound goes to this sink instead
+# quiet_hours:
+#   start: "22:00"
+#   end: "07:00"
+#   sink: Phone notification

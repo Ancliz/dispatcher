@@ -5,12 +5,19 @@ is queued, stripped of anything that identifies the home, sent to a worker, and 
 """
 
 import argparse, asyncio, json, logging, os, sys, time
+from datetime import datetime
 
 from aiohttp import web
 
-import claude, gateway, ha, jobs, logsetup
+import announce, claude, gateway, ha, jobs, logsetup
 
-VERSION = "0.0.6"
+VERSION = "0.0.7"
+
+# Spoken when a job fails; the error itself is in the job, for reading
+FAILED = "Sorry, I couldn't get an answer to that."
+
+# Longer than any SAY: line; a cap so a long result (from echo, say) isn't read out for minutes
+LONGEST = 1000
 
 log = logging.getLogger("dispatcher")
 
@@ -19,6 +26,13 @@ def reject(reason, status=400):
     """Refuse a job. The reason is logged, but never the request text, which isn't redacted yet."""
     log.info("rejected a job: %s", reason, extra={"event": "rejected", "reason": reason})
     return web.json_response({"error": reason}, status=status)
+
+
+class AnnounceError(Exception):
+    """Nothing was said. `status` is the HTTP status that fits."""
+    def __init__(self, reason: str, status: int = 503):
+        super().__init__(reason)
+        self.status = status
 
 
 class Dispatcher:
@@ -31,6 +45,11 @@ class Dispatcher:
         self.learner: asyncio.Task[None] | None = None
         self.claude: claude.Claude | None = None
         self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
+        self.router = announce.Router(os.path.join(args.data, "targets.yaml"))
+        self.home: ha.Client | None = None
+        self.watcher: asyncio.Task[None] | None = None
+        self.ha_connected = False
+        self.speaking: set[asyncio.Task[None]] = set()
 
     def ready_gateway(self):
         """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
@@ -55,9 +74,9 @@ class Dispatcher:
         redaction. A dry run, so nothing is saved. Raises GatewayError when the gateway can't run."""
         return self.ready_gateway().redact(text, save=False).architecture
 
-    def sending(self, run):
+    def sending(self, run, announce=False):
         """A kind that sends text out of the house, so it's checked for architecture first."""
-        return jobs.Kind(run, check=self.holds)
+        return jobs.Kind(run, check=self.holds, announce=announce)
 
     async def redacted(self, text):
         """The test 'redact' kind: returns exactly what would be sent, with placeholders saved."""
@@ -75,7 +94,7 @@ class Dispatcher:
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None
             return jobs.Outcome(gw.restore(answer.text), gw.restore(answer.say))
-        return self.sending(run)
+        return self.sending(run, announce=True)
 
     async def learn(self):
         """Read the home's names from Home Assistant and add them to learned.json."""
@@ -111,6 +130,147 @@ class Dispatcher:
                 log.error("cannot save learned names: %s", err, extra={"event": "learn_failed", "reason": str(err)})
                 delay = min(300, self.args.learn_hours * 3600)
             await asyncio.sleep(delay)
+
+    async def speak(self, message, sink=None, title="Claude"):
+        """Say `message` where the router chooses, or on `sink` (a sink, alias or area) if given.
+        Returns the Choice. Raises AnnounceError if nothing was said. The message is never logged."""
+        if self.home is None:
+            raise AnnounceError("set HA_URL and HA_TOKEN to announce anything")
+        try:
+            if self.router.load() and self.ha_connected:
+                await self.set_options()
+        except announce.TargetsError as err:
+            raise AnnounceError(str(err)) from None
+        if sink is not None:
+            found = self.router.find(sink)
+            if found is None:
+                raise AnnounceError(f"{sink!r} isn't a sink, alias or area in targets.yaml", status=404)
+            choice = announce.Choice(found, "asked")
+        else:
+            assert self.jobs is not None
+            try:
+                override = await self.home.state(self.args.override_entity)
+            except ha.HomeAssistantError as err:
+                self.log_unsaid(str(err))
+                raise AnnounceError(str(err), status=502) from None
+            choice = self.router.resolve(override, self.jobs.recall("last_satellite"), datetime.now().time())
+        domain, service, data = announce.call(choice.sink, message, self.router.targets.tts, title)
+        began = time.monotonic()
+        try:
+            await self.home.call(domain, service, data)
+        except ha.HomeAssistantError as err:
+            self.log_unsaid(str(err), choice)
+            raise AnnounceError(str(err), status=502) from None
+        seconds = round(time.monotonic() - began, 3)
+        log.info("announced on %s (%s) in %.1f s", choice.sink.name, choice.reason, seconds,
+                 extra={"event": "announced", "sink": choice.sink.name, "sink_kind": choice.sink.kind,
+                        "reason": choice.reason, "seconds": seconds, "chars": len(message)})
+        return choice
+
+    def log_unsaid(self, reason, choice=None):
+        where = f" on {choice.sink.name}" if choice else ""
+        log.error("couldn't announce%s: %s", where, reason,
+                  extra={"event": "announce_failed", "reason": reason, **({"sink": choice.sink.name} if choice else {})})
+
+    async def announce_job(self, job):
+        """Speak a finished job: its SAY: line (or result), or that it failed."""
+        if job["status"] == "done":
+            message = (job["say"] or job["result"] or "").strip()[:LONGEST] or "Done."
+        else:
+            message = FAILED
+        try:
+            choice = await self.speak(message)
+        except AnnounceError as err:
+            if self.home is None or err.status == 503:
+                # Logged once by the router, or announcing isn't set up; not an error for every job
+                log.debug("job %d wasn't announced: %s", job["id"], err)
+            return
+        assert self.jobs is not None
+        self.jobs.announced(job["id"], choice.sink.name)
+
+    def finished(self, job):
+        """Called by the job store as each announced kind of job ends done or failed."""
+        task = asyncio.create_task(self.announce_job(job), name=f"announce-{job['id']}")
+        self.speaking.add(task)
+        task.add_done_callback(self.speaking.discard)
+
+    async def set_options(self):
+        """Fill the override's input_select with Follow me and every sink and area, so voice targets
+        always match targets.yaml."""
+        assert self.home is not None
+        try:
+            self.router.load()
+        except announce.TargetsError:
+            return  # logged by the router
+        options = self.router.options()
+        try:
+            await self.home.call("input_select", "set_options", {"entity_id": self.args.override_entity, "options": options})
+        except ha.HomeAssistantError as err:
+            log.warning("couldn't set the options of %s: %s", self.args.override_entity, err,
+                        extra={"event": "options_failed", "reason": str(err)})
+            return
+        log.info("set %d option(s) on %s", len(options), self.args.override_entity,
+                 extra={"event": "options_set", "options": len(options)})
+
+    async def ready(self):
+        """Home Assistant is connected and has finished starting."""
+        if not self.ha_connected:
+            log.info("following Home Assistant", extra={"event": "ha_connected"})
+        self.ha_connected = True
+        await self.set_options()
+
+    def heard(self, satellite):
+        """A satellite started processing a command, so you're near it."""
+        assert self.jobs is not None
+        if self.jobs.recall("last_satellite") != satellite:
+            log.info("last spoken to %s", satellite, extra={"event": "heard", "satellite": satellite})
+        else:
+            log.debug("last spoken to %s again", satellite)
+        self.jobs.remember("last_satellite", satellite)
+
+    async def keep_watching(self):
+        """Follow Home Assistant for as long as the service runs. Reconnects after 5 s, backing off to a
+        minute while it keeps failing. A problem is logged when it changes, not on every retry."""
+        assert self.home is not None
+        delay, last = 5, None
+        while True:
+            began = time.monotonic()
+            reason = "the connection ended"
+            try:
+                await self.home.watch(self.ready, self.heard)
+            except ha.HomeAssistantError as err:
+                reason = str(err)
+            was = self.ha_connected
+            self.ha_connected = False
+            if time.monotonic() - began > 60:
+                delay = 5  # it was up a while, so this is a new problem
+            if was or reason != last:
+                log.warning("not following Home Assistant: %s; retrying", reason,
+                            extra={"event": "ha_lost", "reason": reason})
+            last = reason
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 60)
+
+    async def announce_request(self, request):
+        """Say something wherever you are, or on a named sink. For automations as well as the dispatcher."""
+        try:
+            body = json.loads(await request.read())
+        except ValueError:
+            body = None
+        if not isinstance(body, dict):
+            return web.json_response({"error": "the request body must be a JSON object"}, status=400)
+        message, sink, title = body.get("message"), body.get("sink"), body.get("title", "Claude")
+        if not isinstance(message, str) or not message.strip():
+            return web.json_response({"error": "'message' must be a non-empty string"}, status=400)
+        if sink is not None and (not isinstance(sink, str) or not sink.strip()):
+            return web.json_response({"error": "'sink' must be a non-empty string"}, status=400)
+        if not isinstance(title, str):
+            return web.json_response({"error": "'title' must be a string"}, status=400)
+        try:
+            choice = await self.speak(message.strip(), sink, title)
+        except AnnounceError as err:
+            return web.json_response({"error": str(err)}, status=err.status)
+        return web.json_response({"sink": choice.sink.name, "reason": choice.reason})
 
     async def health(self, request):
         return web.json_response({"status": "ok", "version": VERSION, "started": self.started})
@@ -259,21 +419,35 @@ class Dispatcher:
                      f"up to {route.search_uses} web search(es)" if route.search_uses > 0 else "no web search")
         kinds = {"echo": jobs.echo(args.echo_seconds), "redact": self.sending(self.redacted),
                  **{route.name: self.asking(route) for route in routes}}
-        self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency)
+        self.jobs = jobs.Jobs(os.path.join(self.args.data, "jobs.db"), kinds, self.args.concurrency, self.finished)
         self.jobs.start()
         if not (self.args.ha_url and self.args.ha_token):
-            log.info("not learning names from Home Assistant: HA_URL and HA_TOKEN aren't both set")
-        elif self.args.learn_hours <= 0:
+            log.info("not learning names from Home Assistant or announcing: HA_URL and HA_TOKEN aren't both set")
+            return
+        if self.args.learn_hours <= 0:
             log.info("not learning names from Home Assistant: DISPATCH_LEARN_HOURS is 0")
         else:
             self.learner = asyncio.create_task(self.keep_learning(), name="learner")
+        try:
+            self.router.load()
+        except announce.TargetsError:
+            pass  # logged; announcing fails until targets.yaml is fixed, and it's read again then
+        self.home = ha.Client(self.args.ha_url, self.args.ha_token)
+        self.watcher = asyncio.create_task(self.keep_watching(), name="watcher")
 
     async def stop(self, app):
-        if self.learner:
-            self.learner.cancel()
-            await asyncio.gather(self.learner, return_exceptions=True)
+        tasks = [t for t in (self.learner, self.watcher) if t]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self.jobs:
             await self.jobs.stop()
+        # After the workers, so no new announcement starts; one cut short isn't said again
+        for task in list(self.speaking):
+            task.cancel()
+        await asyncio.gather(*self.speaking, return_exceptions=True)
+        if self.home:
+            await self.home.close()
         if self.claude:
             await self.claude.close()
 
@@ -364,6 +538,8 @@ def main():
     p.add_argument("--think-effort", choices=efforts, default=env("DISPATCH_THINK_EFFORT", "high"))
     p.add_argument("--search-uses", type=int, default=int(env("DISPATCH_SEARCH_USES", "3")),
                    help="web searches per answer, 0 for none")
+    p.add_argument("--override-entity", default=env("DISPATCH_OVERRIDE_ENTITY", "input_select.claude_updates_to"),
+                   help="the input_select that sends spoken answers to one place; its options are filled from targets.yaml")
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
                    default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
                    help="don't let a declined 'think' request be answered by another model")
@@ -383,6 +559,7 @@ def main():
     app.router.add_get(r"/jobs/{id:\d+}", dispatcher.get_job)
     app.router.add_post(r"/jobs/{id:\d+|latest}/approve", dispatcher.approve_job)
     app.router.add_post(r"/jobs/{id:\d+|latest}/cancel", dispatcher.cancel_job)
+    app.router.add_post("/announce", dispatcher.announce_request)
     app.on_startup.append(dispatcher.start)
     app.on_cleanup.append(dispatcher.stop)
     log.info("dispatcher %s listening on %s:%d", VERSION, args.host, args.port)

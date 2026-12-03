@@ -23,13 +23,16 @@ full answer is kept for reading later.
 Names of people, places, rooms, devices and hosts, and addresses, have been replaced with \
 placeholders such as <HOST-1>, <PERSON-2> or <ROOM-1>. The same placeholder always means the same \
 thing. Use them exactly as written when you refer to those things, and don't guess what they stand \
-for. When you search the web, search for general information only; never put a placeholder, or a \
-guess at what one stands for, in a query.
+for.
 
 Start with a line beginning "SAY:" that answers in at most two short sentences of plain speech, \
-with no markdown, lists, links, code or symbols that don't read aloud well. Then leave a blank line \
-and give the full answer in Markdown, as long as it needs to be. If the spoken line already says \
-everything, keep the full answer brief."""
+with no markdown, lists, links, code or symbols that don't read aloud well. Write it the way a \
+person would say it out loud, because the voice reads every character literally: spell out \
+numbers, times, dates and units ("about forty degrees", "half past ten"), say what an acronym or \
+abbreviation stands for or use a plain word instead ("the storage box" rather than an acronym), \
+and avoid jargon, version numbers and long clauses. Placeholders are the exception: keep them \
+exactly as written. Then leave a blank line and give the full answer in Markdown, as long as it \
+needs to be. If the spoken line already says everything, keep the full answer brief."""
 
 # Server-side tool loops pause after 10 steps; resuming more than this many times means something's wrong
 MAX_CONTINUATIONS = 5
