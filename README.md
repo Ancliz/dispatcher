@@ -5,9 +5,9 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.10. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.11. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
-Questions can belong to a project in the notes repo, which will give Claude its background.
+Questions can belong to a project in the notes repo, and Claude gets that project's background.
 
 ## Setting up
 
@@ -201,8 +201,16 @@ A separate git repo, `memory/` beside this project by default, holds what Claude
 
 The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
 and a question asked by voice belongs to the project it's set to; "No project" for none. Like the
-override, the choice is put back after Home Assistant restarts. Giving questions their project's
-background comes in the next step; for now the project is only recorded on the job.
+override, the choice is put back after Home Assistant restarts.
+
+A `quick` or `think` question in a project goes to Claude with a brief: the project's `state.md`,
+then the accepted decisions that best match the question (up to five, each cut at 2,000 characters),
+then the question. `state.md` comes first with a cache breakpoint after it, so questions in the same
+project reuse it until it changes. It goes with every question, so keep it short: over
+`DISPATCH_STATE_BUDGET` characters (8,000, about 2,000 tokens) logs a warning. The brief is redacted
+again before it's sent, since an edit that hasn't been committed hasn't been through the hook; a real
+name found there is replaced and logged as a warning. If the notes can't be read, the question goes
+without them and a warning says why.
 
 Notes hold **only redacted text**, with placeholders such as `<HOST-1>` for real names, so they can be
 sent as they are. A pre-commit hook runs the gateway over what's staged: it refuses a commit with a
@@ -353,7 +361,10 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `project_restored` | info | `option`: put back after Home Assistant reset the dropdown |
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`; never what was searched for |
-| `notes_error` | warning | `reason`: the notes projects couldn't be listed |
+| `notes_error` | warning | `reason`, `job` if a question went without its notes: the notes couldn't be read |
+| `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
+| `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
+| `notes_unredacted` | warning | `project`, `count`: real names in the notes, replaced before sending; run `notes check` |
 | `override_failed` | warning | `reason`: the dropdown couldn't be set |
 | `unknown_target` | info | No sink or area matched a spoken target; what was heard isn't logged |
 | `ha_connected` | info | Following Home Assistant over the websocket |

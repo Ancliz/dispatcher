@@ -352,7 +352,7 @@ def args(tmp_path, url):
         data=str(tmp_path), ha_url=url, ha_token=TOKEN, concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
-        project_entity="input_select.claude_project", notes=str(tmp_path / "notes"))
+        project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000)
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
@@ -785,3 +785,49 @@ def test_a_missing_dropdown_is_reported_not_filled(tmp_path, caplog):
         return [c[2]["entity_id"] for c in fake.calls]
 
     assert run_dispatcher(tmp_path, body) == ["input_select.claude_updates_to"]
+
+# Briefing from the notes
+
+def sent(tmp_path):
+    """The messages of the requests captured instead of being sent to Claude, oldest first."""
+    names = sorted(os.listdir(tmp_path / "captures"))
+    return [json.loads((tmp_path / "captures" / n).read_text())["request"]["messages"][0]["content"] for n in names]
+
+
+def test_a_job_in_a_project_is_briefed_from_its_notes(tmp_path, caplog):
+    folder = tmp_path / "notes" / "projects" / "homelab"
+    (folder / "decisions").mkdir(parents=True)
+    (folder / "state.md").write_text("Robin looks after the backups.")
+    (folder / "decisions" / "0001-nightly-backups.md").write_text(
+        "---\nproject: homelab\ndate: 2026-12-04\nstatus: accepted\n---\n# Back up nightly\n\nBackups run at two.")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        d.args.state_budget = 10
+        job_id, _ = d.jobs.add("quick", "when do backups run", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        plain, _ = d.jobs.add("quick", "when do backups run")
+        await until(lambda: d.jobs.get(plain)["status"] == "done")
+        return sent(tmp_path)
+
+    (background, text), plain = run_dispatcher(tmp_path, body)
+    assert plain == "when do backups run"  # no project, no brief
+    assert background == {"type": "text", "cache_control": {"type": "ephemeral"},
+                          "text": "Background on the project homelab, as it stands now:\n\n<PERSON-1> looks after the backups."}
+    assert text["text"].startswith("Decisions made before in homelab that may bear on this:\n\nDecision 0001")
+    assert text["text"].endswith("The question:\n\nwhen do backups run")
+    assert "homelab's notes had 1 real name(s) in them" in caplog.text
+    assert "homelab/state.md is 30 characters, over its budget of 10" in caplog.text
+
+
+def test_a_job_whose_notes_are_broken_goes_without_them(tmp_path, caplog):
+    (tmp_path / "notes" / "projects" / "homelab" / "decisions").mkdir(parents=True)
+    (tmp_path / "notes" / "projects" / "homelab" / "decisions" / "0001-bad.md").write_text("no frontmatter")
+
+    async def body(d, fake):
+        job_id, _ = d.jobs.add("quick", "when do backups run", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        return sent(tmp_path)
+
+    assert run_dispatcher(tmp_path, body) == ["when do backups run"]
+    assert "goes without its notes: homelab/decisions/0001-bad.md" in caplog.text

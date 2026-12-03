@@ -12,9 +12,13 @@ from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.0.10"
+VERSION = "0.0.11"
 
 log = logging.getLogger("dispatcher")
+
+# Joins a brief's two parts for one redaction pass. NULs are taken out of the parts first, so it can
+# only be the separator, and no gateway pattern matches it
+BRIEF_SEPARATOR = "\n\x00\n"
 
 
 def reject(reason, status=400):
@@ -77,11 +81,50 @@ class Dispatcher:
                 out = gw.redact(text)
                 assert self.claude is not None
                 job_id = jobs.current_job.get()
-                answer = await self.claude.ask(route, out.text, on_say=lambda say: self.announcer.follow_up(job_id, gw.restore(say)))
+                given = self.brief(job_id, out.text, gw)
+                answer = await self.claude.ask(route, given.text, background=given.background,
+                                               on_say=lambda say: self.announcer.follow_up(job_id, gw.restore(say)))
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None
             return jobs.Outcome(gw.restore(answer.text), gw.restore(answer.say))
         return self.sending(run, announce=True)
+
+    def brief(self, job_id, question, gw):
+        """The job's question with its project's background, if it has a project. `question` is already
+        redacted. The notes should be too, but they're redacted again: an edit that hasn't been
+        committed hasn't been through the hook. Architecture terms in them don't hold the job, since
+        you wrote them. A problem with the notes is logged, and the question goes without them."""
+        assert self.jobs is not None
+        job = self.jobs.get(job_id)
+        project = job["project"] if job else None
+        if not project:
+            return notes.brief("", "", [], question)
+        try:
+            state = self.notes.state(project)
+            hits = self.notes.search(project, question)
+        except notes.NotesError as err:
+            log.warning("job %d goes without its notes: %s", job_id, err,
+                        extra={"event": "notes_error", "job": job_id, "reason": str(err)})
+            return notes.brief("", "", [], question)
+        if len(state) > self.args.state_budget:
+            log.warning("%s/state.md is %d characters, over its budget of %d; trim it, since it goes with "
+                        "every question in the project", project, len(state), self.args.state_budget,
+                        extra={"event": "state_over_budget", "project": project, "chars": len(state),
+                               "budget": self.args.state_budget})
+        given = notes.brief(project, state, hits, question)
+        # One pass over both parts, so it's one redaction in the log; the separator can't be in a note
+        parts = [(part or "").replace("\x00", "") for part in (given.background, given.text)]
+        out = gw.redact(BRIEF_SEPARATOR.join(parts))
+        background, text = out.text.split(BRIEF_SEPARATOR)
+        if out.replaced:
+            # The question was redacted already, so anything replaced now came from the notes
+            log.warning("%s's notes had %d real name(s) in them, replaced before sending; run 'notes check'",
+                        project, len(out.replaced), extra={"event": "notes_unredacted", "project": project,
+                                                           "count": len(out.replaced)})
+        log.info("briefed job %d from %s: %d characters of state, %d decision(s)", job_id, project, len(state),
+                 given.decisions, extra={"event": "briefed", "job": job_id, "project": project,
+                                         "state_chars": len(state), "decisions": given.decisions})
+        return notes.Brief(background or None, text, given.decisions)
 
     async def learn(self):
         """Read the home's names from Home Assistant and add them to learned.json."""
@@ -509,6 +552,8 @@ def main():
     p.add_argument("--project-entity", default=env("DISPATCH_PROJECT_ENTITY", "input_select.claude_project"),
                    help="the input_select that sets the notes project new questions belong to; its options are the notes projects")
     p.add_argument("--notes", default=notes_dir, help="the notes repo")
+    p.add_argument("--state-budget", type=int, default=int(env("DISPATCH_STATE_BUDGET", "8000")),
+                   help="characters of a project's state.md before a warning to trim it")
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
                    default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
                    help="don't let a declined 'think' request be answered by another model")
