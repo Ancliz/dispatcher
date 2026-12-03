@@ -75,6 +75,13 @@ class Answer:
     usage: dict[str, Any] = field(default_factory=lambda: {})
 
 
+def dated(text: str, now: datetime) -> str:
+    """The question with the local date and time before it, since Claude doesn't otherwise know them.
+    It goes in the message, not the system prompt, which must stay the same to be cached."""
+    hour = now.strftime("%I:%M %p").lstrip("0").lower()
+    return f"It's {now:%A} {now.day} {now:%B %Y}, {hour}.\n\n{text}"
+
+
 def build(route: Route, text: str, background: str | None = None) -> dict[str, Any]:
     """The request sent to Claude. Every field is set here. `background`, if given, goes first in the
     message with a cache breakpoint after it, so questions about the same project reuse it; only

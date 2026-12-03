@@ -13,7 +13,7 @@ from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.0.13"
+VERSION = "0.0.14"
 
 log = logging.getLogger("dispatcher")
 
@@ -90,7 +90,7 @@ class Dispatcher:
                 assert self.claude is not None
                 job_id = jobs.current_job.get()
                 given = self.brief(job_id, out.text, gw)
-                answer = await self.claude.ask(route, given.text, background=given.background,
+                answer = await self.claude.ask(route, claude.dated(given.text, datetime.now()), background=given.background,
                                                on_say=lambda say: self.announcer.follow_up(job_id, gw.restore(say)))
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None

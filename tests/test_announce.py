@@ -811,10 +811,11 @@ def test_a_job_in_a_project_is_briefed_from_its_notes(tmp_path, caplog):
         return sent(tmp_path)
 
     (background, text), plain = run_dispatcher(tmp_path, body)
-    assert plain == "when do backups run"  # no project, no brief
+    assert plain.startswith("It's ") and plain.endswith(".\n\nwhen do backups run")  # no project, no brief
     assert background == {"type": "text", "cache_control": {"type": "ephemeral"},
                           "text": "Background on the project homelab, as it stands now:\n\n<PERSON-1> looks after the backups."}
-    assert text["text"].startswith("Decisions made before in homelab that may bear on this:\n\nDecision 0001")
+    assert text["text"].startswith("It's ")
+    assert "\n\nDecisions made before in homelab that may bear on this:\n\nDecision 0001" in text["text"]
     assert text["text"].endswith("The question:\n\nwhen do backups run")
     assert "homelab's notes had 1 real name(s) in them" in caplog.text
     assert "homelab/state.md is 30 characters, over its budget of 10" in caplog.text
@@ -829,7 +830,8 @@ def test_a_job_whose_notes_are_broken_goes_without_them(tmp_path, caplog):
         await until(lambda: d.jobs.get(job_id)["status"] == "done")
         return sent(tmp_path)
 
-    assert run_dispatcher(tmp_path, body) == ["when do backups run"]
+    [sent_text] = run_dispatcher(tmp_path, body)
+    assert sent_text.endswith("\n\nwhen do backups run")
     assert "goes without its notes: homelab/decisions/0001-bad.md" in caplog.text
 
 # Choosing the project

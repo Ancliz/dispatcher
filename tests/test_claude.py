@@ -3,6 +3,7 @@
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
 import asyncio, json
+from datetime import datetime
 from types import SimpleNamespace as NS
 
 import anthropic, httpx2, pytest
@@ -107,6 +108,11 @@ def test_background_goes_first_with_a_cache_breakpoint():
         {"type": "text", "text": "the question"}
     ]}]
     assert claude.build(QUICK, "the question", background="")["messages"] == [{"role": "user", "content": "the question"}]
+
+
+def test_the_date_goes_before_the_question():
+    assert claude.dated("q", datetime(2026, 12, 4, 6, 5)) == "It's Friday 4 December 2026, 6:05 am.\n\nq"
+    assert claude.dated("q", datetime(2026, 12, 4, 18, 30)).startswith("It's Friday 4 December 2026, 6:30 pm.")
 
 
 def test_the_system_prompt_never_changes():
