@@ -21,6 +21,10 @@ You answer questions for a household's voice assistant: technical and planning q
 involved for the local assistant to handle. Your answer is read aloud by text-to-speech, and the \
 full answer is kept for reading later.
 
+A question may come with background on the project it belongs to: where the project stands now, \
+and decisions made before. Treat it as what the household already knows and has settled. Build on \
+it rather than repeating it back, and say so if the question goes against a decision.
+
 Names of people, places, rooms, devices and hosts, and addresses, have been replaced with \
 placeholders such as <HOST-1>, <PERSON-2> or <ROOM-1>. The same placeholder always means the same \
 thing. Use them exactly as written when you refer to those things, and don't guess what they stand \
@@ -71,8 +75,10 @@ class Answer:
     usage: dict[str, Any] = field(default_factory=lambda: {})
 
 
-def build(route: Route, text: str) -> dict[str, Any]:
-    """The request sent to Claude. Every field is set here; only `text` changes between requests."""
+def build(route: Route, text: str, background: str | None = None) -> dict[str, Any]:
+    """The request sent to Claude. Every field is set here. `background`, if given, goes first in the
+    message with a cache breakpoint after it, so questions about the same project reuse it; only
+    `text` changes between them."""
     body: dict[str, Any] = {
         "model": route.model,
         "max_tokens": route.max_tokens,
@@ -81,6 +87,11 @@ def build(route: Route, text: str) -> dict[str, Any]:
         "output_config": {"effort": route.effort},
         "messages": [{"role": "user", "content": text}]
     }
+    if background:
+        body["messages"] = [{"role": "user", "content": [
+            {"type": "text", "text": background, "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": text}
+        ]}]
     if route.search_uses > 0:
         body["tools"] = [{"type": route.search_tool(), "name": "web_search", "max_uses": route.search_uses}]
     if route.fallbacks and route.model in FALLBACK_MODELS:
@@ -168,10 +179,12 @@ class Claude:
                  extra={"event": "captured", "kind": route.name})
         return Answer("Captured; nothing was sent.", f"Captured to {path}; nothing was sent to Claude.")
 
-    async def ask(self, route: Route, text: str, on_say: Callable[[str], object] | None = None) -> Answer:
-        """Ask Claude. `text` must already be redacted. Raises ClaudeError if there's no usable answer.
-        `on_say`, if given, gets the SAY: line as soon as it's written, while the rest is still coming."""
-        body = build(route, text)
+    async def ask(self, route: Route, text: str, on_say: Callable[[str], object] | None = None,
+                  background: str | None = None) -> Answer:
+        """Ask Claude. `text` and `background` must already be redacted. Raises ClaudeError if there's no
+        usable answer. `on_say`, if given, gets the SAY: line as soon as it's written, while the rest is
+        still coming. `background` is cached context that goes before `text` (see build())."""
+        body = build(route, text, background)
         log.info("sending %s", json.dumps(body, ensure_ascii=False), extra={"event": "request", "kind": route.name,
                                                                               "model": route.model})
         if self.mode == "capture":

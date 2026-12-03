@@ -100,6 +100,15 @@ def test_no_search_and_no_fallbacks_for_other_models():
     assert "tools" not in body and "fallbacks" not in body
 
 
+def test_background_goes_first_with_a_cache_breakpoint():
+    body = claude.build(QUICK, "the question", background="where the project stands")
+    assert body["messages"] == [{"role": "user", "content": [
+        {"type": "text", "text": "where the project stands", "cache_control": {"type": "ephemeral"}},
+        {"type": "text", "text": "the question"}
+    ]}]
+    assert claude.build(QUICK, "the question", background="")["messages"] == [{"role": "user", "content": "the question"}]
+
+
 def test_the_system_prompt_never_changes():
     assert claude.build(QUICK, "a")["system"] == claude.build(THINK, "b")["system"]
     assert "{" not in claude.SYSTEM, "nothing is formatted into it"
