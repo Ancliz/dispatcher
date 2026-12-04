@@ -10,7 +10,7 @@ import pytest
 import yaml
 from aiohttp import web
 
-import announce, homeassistant, jobs
+import announce, claude, homeassistant, jobs
 from dispatcher import Dispatcher
 from voice import ACKNOWLEDGEMENTS
 
@@ -923,3 +923,30 @@ def test_neither_and_cancel_and_no_satellite(tmp_path):
     assert asked == "Is that about garden or homelab? Say the garden one, or neither."
     assert neither in ACKNOWLEDGEMENTS and project is None
     assert dropped == "Okay, I've dropped that question." and last == 1
+
+# Proposed decisions
+
+def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplog):
+    projects(tmp_path, "homelab")
+    caplog.set_level("INFO")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+
+        async def answering(route, text, on_say=None, background=None):
+            return claude.Answer("Run a cable.", "It's the fix.", {},
+                                 claude.Memory("Cable for <HOST-1>", "Robin will run it.", None))
+        d.claude.ask = answering
+        job_id, _ = d.jobs.add("quick", "fix it", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        loose, _ = d.jobs.add("quick", "fix it")
+        await until(lambda: d.jobs.get(loose)["status"] == "done")
+        return d.jobs.get(job_id)["result"], d.jobs.get(loose)["result"]
+
+    result, loose = run_dispatcher(tmp_path, body)
+    assert result == "It's the fix.\n\n*(Proposed as decision homelab/0001-cable-for-host-1.md, for review.)*"
+    assert loose == "It's the fix."  # no project, so nothing kept
+    written = (tmp_path / "notes" / "projects" / "homelab" / "decisions" / "0001-cable-for-host-1.md").read_text()
+    assert "status: proposed\nproposed_by: job 1\n" in written
+    assert written.endswith("# Cable for <HOST-1>\n\n<PERSON-1> will run it.")  # a name that slipped in is redacted
+    assert "job 2 proposed a decision but has no project" in caplog.text

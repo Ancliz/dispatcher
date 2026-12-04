@@ -262,3 +262,32 @@ def test_close_projects_are_ambiguous(store):
         f.write("Nightly backups go to <HOST-7>.")
     assert store.infer("nightly backups on <HOST-7>") == notes.Inference(None, "ambiguous", ["homelab", "garden"])
     assert store.infer("nightly backups to <HOST-1> on <HOST-7>").project == "homelab"  # 7 against 3 isn't
+
+# Proposed decisions
+
+def test_a_proposed_decision_is_written_next_and_not_briefed(store):
+    name = store.write_decision("homelab", "Back up <HOST-1> hourly!", "Nightly loses too much.", "0001",
+                                "job 7", date(2026, 12, 5))
+    assert name == "0004-back-up-host-1-hourly.md"
+    text = open(os.path.join(store.root, "projects/homelab/decisions", name)).read()
+    assert text.startswith("---\nproject: homelab\ndate: 2026-12-05\nstatus: proposed\nproposed_by: job 7\n"
+                           "supersedes: 0001-nightly-backups.md\n---\n# Back up <HOST-1> hourly!\n\nNightly loses too much.")
+    assert "[decision 0001](0001-nightly-backups.md)" in text
+    assert [d.name for d in store.proposed()] == [name]
+    assert name not in [h.name for h in store.search("homelab", "hourly backups")]
+    assert store.infer("hourly").project is None
+    # The old decision is left for the review
+    assert store.decisions("homelab")[0].status == "accepted"
+
+
+def test_a_proposed_decision_with_an_unknown_supersedes_is_still_written(store):
+    name = store.write_decision("garden", "Mulch", "Straw.", "0042", "job 8", date(2026, 12, 5))
+    assert "supersedes" not in open(os.path.join(store.root, "projects/garden/decisions", name)).read()
+
+
+def test_mentions_of_decisions_become_links():
+    names = ["0001-water-early.md", "0002-beans.md"]
+    assert notes.link_decisions("Keeps decision 0001 and Decision 2, not decision 0009.", names) == (
+        "Keeps [decision 0001](0001-water-early.md) and [Decision 2](0002-beans.md), not decision 0009.")
+    linked = "See [decision 0001](0001-water-early.md)."
+    assert notes.link_decisions(linked, names) == linked

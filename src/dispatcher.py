@@ -13,7 +13,7 @@ from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.0.14"
+VERSION = "0.0.15"
 
 log = logging.getLogger("dispatcher")
 
@@ -94,8 +94,36 @@ class Dispatcher:
                                                on_say=lambda say: self.announcer.follow_up(job_id, gw.restore(say)))
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None
-            return jobs.Outcome(gw.restore(answer.text), gw.restore(answer.say))
+            full = gw.restore(answer.text)
+            if answer.memory:
+                proposed = self.remember(job_id, answer.memory, gw)
+                if proposed:
+                    full += f"\n\n*(Proposed as decision {proposed}, for review.)*"
+            return jobs.Outcome(full, gw.restore(answer.say))
         return self.sending(run, announce=True)
+
+    def remember(self, job_id, memory, gw):
+        """Write the decision Claude proposed to its question's project, for review. Returns where it
+        went, as project/file, or None. It's written as Claude wrote it, with placeholders, since notes
+        hold only redacted text; it's redacted once more in case a name slipped in. A problem is logged,
+        and the answer still stands."""
+        assert self.jobs is not None
+        job = self.jobs.get(job_id)
+        project = job["project"] if job else None
+        if not project:
+            log.info("job %d proposed a decision but has no project, so it wasn't kept", job_id,
+                     extra={"event": "memory_dropped", "job": job_id})
+            return None
+        try:
+            out = gw.redact(BRIEF_SEPARATOR.join(part.replace("\x00", "") for part in (memory.title, memory.body)))
+            title, body = out.text.split(BRIEF_SEPARATOR)
+            name = self.notes.write_decision(project, title, body, memory.supersedes, f"job {job_id}",
+                                             datetime.now().date())
+        except (notes.NotesError, gateway.GatewayError) as err:
+            log.warning("couldn't keep job %d's proposed decision: %s", job_id, err,
+                        extra={"event": "memory_failed", "job": job_id, "reason": str(err)})
+            return None
+        return f"{project}/{name}"
 
     def project_for(self, text):
         """Which project a new question goes in, as a notes.Inference: the one chosen in the dropdown,
@@ -504,6 +532,21 @@ def notes_search(args):
         print(f"{hit.name}  {hit.title}  ({hit.decided})")
 
 
+def notes_proposed(args):
+    """List the decisions written from Claude's answers that are waiting for review."""
+    store = notes.Notes(args.notes, os.path.join(args.data, "notes.db"))
+    try:
+        waiting = store.proposed()
+    except notes.NotesError as err:
+        sys.exit(str(err))
+    if not waiting:
+        print("Nothing is waiting for review.")
+    for d in waiting:
+        print(f"{d.project}/decisions/{d.name}  {d.title}  ({d.decided})")
+    if waiting:
+        print("\nTo accept one, set its status to accepted and commit it; to reject one, delete it.")
+
+
 def restore(args):
     """Print a note with the real names put back for its placeholders. Only on this machine."""
     try:
@@ -560,6 +603,7 @@ def main():
         r = sub.add_parser("redact", help=notes_redact.__doc__)
         r.add_argument("files", nargs="+", help="the notes to redact in place")
         r.set_defaults(run=notes_redact)
+        sub.add_parser("proposed", help=notes_proposed.__doc__).set_defaults(run=notes_proposed)
         s = sub.add_parser("search", help=notes_search.__doc__)
         s.add_argument("project")
         s.add_argument("text", nargs="+")
@@ -570,7 +614,7 @@ def main():
 
     p = argparse.ArgumentParser(description=(__doc__ or '').splitlines()[0],
                                 epilog="Also: 'dispatcher.py redact TEXT' shows what would be sent; 'dispatcher.py learn' reads names "
-                                       "from Home Assistant now; 'dispatcher.py notes init|check|redact|search' works on the notes repo; "
+                                       "from Home Assistant now; 'dispatcher.py notes init|check|redact|proposed|search' works on the notes repo; "
                                        "'dispatcher.py restore FILE' shows a note with the real names")
     p.add_argument("--data", default=data, help="where jobs and private files live")
     p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))

@@ -22,8 +22,8 @@ services:
     volumes:
       # Jobs, private term lists and file logs
       - ./data:/data
-      # The notes repo (see 'dispatcher.py notes init'); read only until answers are written back to it
-      - ${NOTES_DIR:-../memory}:/notes:ro
+      # The notes repo (see 'dispatcher.py notes init'). Writable, for decisions proposed by answers
+      - ${NOTES_DIR:-../memory}:/notes
       # The host's timezone, so job timestamps are in local time
       - /etc/localtime:/etc/localtime:ro
       # The log config: config/logging.docker.json logs JSON to stdout for Alloy. Set LOG_CONFIG_FILE in .env to use your own

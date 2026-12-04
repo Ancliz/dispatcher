@@ -5,7 +5,7 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.0.14. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.0.15. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 Questions can belong to a project in the notes repo, and Claude gets that project's background.
 
@@ -246,11 +246,22 @@ nothing):
 .venv/bin/python src/dispatcher.py notes redact FILE...    # put the placeholders in, in place
 .venv/bin/python src/dispatcher.py restore projects/homelab/state.md   # read it with the real names
 .venv/bin/python src/dispatcher.py notes search homelab "when do backups run"
+.venv/bin/python src/dispatcher.py notes proposed           # decisions from answers, waiting for review
 ```
 
-A decision's frontmatter has `project`, `date`, `status` (`accepted` or `superseded`) and, when
-superseded, `superseded_by` with the newer decision's file name. Superseded decisions are kept for the
-record but never returned by search. Link notes with standard Markdown (`[foo](0007-foo.md)`), not
+A decision's frontmatter has `project`, `date`, `status` (`accepted`, `superseded` or `proposed`)
+and, when superseded, `superseded_by` with the newer decision's file name. Only accepted decisions
+are given to Claude or used to work out a project; superseded ones are kept for the record.
+
+When a question in a project settles something, Claude ends its answer with a `MEMORY:` block, and
+the dispatcher writes it as the project's next decision with `status: proposed`, uncommitted. It's
+written as Claude wrote it, with placeholders, and redacted once more in case. The answer itself says
+"Proposed as decision network/0003-..., for review", and the block isn't read aloud. If it would
+replace an earlier decision, it says so with a link, and `supersedes` in its frontmatter; the earlier
+one is left as it is. To review: `notes proposed` lists them, or look at `git status` in the repo.
+Accept one by setting its `status` to `accepted` (and marking any decision it replaces `superseded`,
+with `superseded_by`), then commit; reject one by deleting it. A question without a project keeps
+nothing. Link notes with standard Markdown (`[foo](0007-foo.md)`), not
 `[[wikilinks]]`, so links work everywhere.
 
 The Markdown files are the truth. Search uses a full-text index in `data/notes.db`, rebuilt from them
@@ -388,6 +399,9 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `conversation` | info | `satellite`: it asked which project and listened for the answer |
 | `conversation_failed` | error | `satellite`, `reason`: it couldn't ask on the satellite |
 | `notes_error` | warning | `reason`, `job` if a question went without its notes: the notes couldn't be read |
+| `memory_proposed` | info | `project`, `decision` (the file name), `supersedes`: a decision from an answer, written for review |
+| `memory_dropped` | info | `job`: Claude proposed a decision for a question with no project, so it wasn't kept |
+| `memory_failed` | warning | `job`, `reason`: a proposed decision couldn't be written; the answer still stands |
 | `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
 | `notes_unredacted` | warning | `project`, `count`: real names in the notes, replaced before sending; run `notes check` |

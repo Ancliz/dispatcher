@@ -20,7 +20,9 @@ import gateway
 
 log = logging.getLogger("dispatcher.notes")
 
-STATUSES = ("accepted", "superseded")
+# accepted: briefed to Claude. superseded: kept for the record. proposed: written from an answer and
+# waiting for review, so not briefed until it's accepted
+STATUSES = ("accepted", "superseded", "proposed")
 DECISION_NAME = re.compile(r"(\d{4})-([a-z0-9]+(?:-[a-z0-9]+)*)\.md")
 PROJECT_NAME = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
 FRONTMATTER = re.compile(r"\A---\r?\n(.*?)\r?\n---\r?\n?(.*)\Z", re.DOTALL)
@@ -50,9 +52,7 @@ GITIGNORE = """\
 README = """\
 # Notes
 
-What Claude should know about each project. Only redacted text goes here: placeholders such as
-<HOST-1> stand for real names, which never leave the machine. The pre-commit hook refuses a commit
-that has a real name in it, and warns about architecture terms.
+What Claude should know about each project. Only redacted text goes here: placeholders such as <HOST-1> stand for real names, which never leave the machine. The pre-commit hook refuses a commit that has a real name in it, and warns about architecture terms.
 
     projects/<project>/state.md                   where the project stands now
     projects/<project>/decisions/NNNN-slug.md     one decision each
@@ -62,14 +62,12 @@ A decision starts with YAML frontmatter:
     ---
     project: <project>
     date: 2026-12-04
-    status: accepted        # or superseded
+    status: accepted        # or superseded, or proposed
     superseded_by: 0009-new-way.md   # only when superseded
     ---
     # The decision's title
 
-Superseded decisions stay for the record but aren't given to Claude. Link with standard Markdown,
-[like this](0007-foo.md), not [[wikilinks]], so links work everywhere. Open the folder in Obsidian
-to read and review; edit as plain Markdown. To read a note with the real names put back:
+Only accepted decisions are given to Claude. Superseded ones stay for the record. Proposed ones are written by the dispatcher from Claude's answers, uncommitted: accept one by setting its status to accepted (marking any decision it replaces superseded) and committing it, or delete it. Link with standard Markdown, [like this](0007-foo.md), not [[wikilinks]], so links work everywhere. Open the folder in Obsidian to read and review; edit as plain Markdown. To read a note with the real names put back:
 
     <dispatcher>/.venv/bin/python <dispatcher>/src/dispatcher.py restore projects/<project>/state.md"""
 
@@ -124,6 +122,17 @@ class Hit:
     title: str
     decided: str
     body: str
+
+
+def link_decisions(text: str, names: list[str]) -> str:
+    """Make each mention of a decision by number, like "decision 0001", a link to its file, unless
+    it's already a link."""
+    by_number = {n[:4]: n for n in names if DECISION_NAME.fullmatch(n)}
+
+    def link(m: re.Match[str]) -> str:
+        name = by_number.get(m.group(2).zfill(4))
+        return f"[{m.group(1)} {m.group(2)}]({name})" if name else m.group()
+    return re.sub(r"(?<!\[)\b([Dd]ecisions?) (\d{1,4})\b(?!\]|\()", link, text)
 
 
 def parse_decision(project: str, name: str, text: str) -> Decision:
@@ -346,6 +355,41 @@ class Notes:
                  extra={"event": "notes_indexed", "decisions": len(everything), "accepted": accepted,
                         "projects": len(self.projects()), "seconds": seconds})
         return len(everything)
+
+    def write_decision(self, project: str, title: str, body: str, supersedes: str | None, source: str,
+                       today: date) -> str:
+        """Write a proposed decision as the project's next file, and return its name. `title` and
+        `body` must be redacted. `supersedes` is the number of a decision it would replace, linked but
+        left as it is: marking it superseded is part of the review. Raises NotesError."""
+        self.check_project(project)
+        folder = os.path.join(self.projects_dir, project, "decisions")
+        existing = self.decision_files(project)
+        replaced = next((n for n in existing if supersedes and n.startswith(f"{supersedes}-")), None)
+        slug = "-".join(w for w in (re.sub(r"[^a-z0-9]", "", w.lower()) for w in WORD.findall(title)) if w)[:60].strip("-")
+        number = max((int(n[:4]) for n in existing if DECISION_NAME.fullmatch(n)), default=0) + 1
+        name = f"{number:04d}-{slug or 'decision'}.md"
+        front = {"project": project, "date": today, "status": "proposed", "proposed_by": source}
+        if replaced:
+            front["supersedes"] = replaced
+        body = link_decisions(body.strip(), existing)
+        text = f"---\n{yaml.safe_dump(front, sort_keys=False, allow_unicode=True)}---\n# {title.strip()}\n\n{body}"
+        if replaced:
+            text += f"\n\nThis would replace [decision {replaced[:4]}]({replaced}); if you accept it, mark that one superseded."
+        parse_decision(project, name, text)  # never write one that can't be read back
+        try:
+            os.makedirs(folder, exist_ok=True)
+            # "x" so two answers at once can't both take the same number unnoticed
+            with open(os.path.join(folder, name), "x", encoding="utf-8") as f:
+                f.write(text)
+        except OSError as err:
+            raise NotesError(f"cannot write {project}/decisions/{name}: {err.strerror}") from None
+        log.info("proposed %s/decisions/%s for review", project, name,
+                 extra={"event": "memory_proposed", "project": project, "decision": name, "supersedes": replaced})
+        return name
+
+    def proposed(self) -> list[Decision]:
+        """Every decision waiting for review, oldest first."""
+        return [d for p in self.projects() for d in self.decisions(p) if d.status == "proposed"]
 
     def search(self, project: str, text: str, limit: int = 5) -> list[Hit]:
         """The project's accepted decisions that best match `text`, best first. Superseded decisions
