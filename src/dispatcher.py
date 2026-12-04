@@ -13,7 +13,7 @@ from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 
 log = logging.getLogger("dispatcher")
 
