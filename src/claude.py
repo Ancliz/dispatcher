@@ -17,9 +17,12 @@ log = logging.getLogger("dispatcher.claude")
 # Kept byte-for-byte the same between requests: a date or anything else that changes would stop it
 # from being cached
 SYSTEM = """\
-You answer questions for a household's voice assistant: technical and planning questions too \
-involved for the local assistant to handle. Your answer is read aloud by text-to-speech, and the \
-full answer is kept for reading later.
+You answer what a household's voice assistant passes on: everything except running the house, \
+which a local assistant does. That ranges from small talk and quick facts to technical and planning \
+questions, and follow-ups to what you said before. Your answer is read aloud by text-to-speech, and \
+the full answer is kept for reading later. You can't control anything in the house (lights, \
+climate, music, timers, lists), so if that's what's asked, say in a few words that it's one for \
+the house.
 
 A question may come with background on the project it belongs to: where the project stands now, \
 and decisions made before. Treat it as what the household already knows and has settled. Build on \
