@@ -57,6 +57,14 @@ intents:
           - "(pick|choose|work out) <claude>'s project [automatically]"
         slots:
           project: "automatic"
+  # A follow-up to Claude's last answer, in the same conversation. Claude's name is needed: a bare
+  # "tell me more" would also catch follow-ups meant for the local language model
+  ClaudeMore:
+    data:
+      - sentences:
+          - "<claude>[,] tell me more [about (that|it|this)]"
+          - "tell me more [about (that|it|this)][,] <claude>"
+          - "follow up with <claude>[,] {request}"
   # The answer when the dispatcher asks which project a question is about. Each starts and ends
   # with a fixed word, so everyday commands like "turn on the big one" aren't caught; a bare project
   # name goes to the language model, which calls script.claude_pick_project

@@ -13,9 +13,14 @@ from aiohttp import web
 
 import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 log = logging.getLogger("dispatcher")
+
+# A follow-up gets this many of its thread's last exchanges in full, and the questions and spoken
+# lines of up to SUMMED_TURNS before them
+THREAD_TURNS = 2
+SUMMED_TURNS = 10
 
 # Words that carry on from the last question, so it goes in the same project
 CONTINUING = re.compile(r"\b(continue|carry on|keep going|keep working|next step|pick up|where were we|"
@@ -90,7 +95,9 @@ class Dispatcher:
                 assert self.claude is not None
                 job_id = jobs.current_job.get()
                 given = self.brief(job_id, out.text, gw)
+                history, earlier = self.thread(job_id)
                 answer = await self.claude.ask(route, claude.dated(given.text, datetime.now()), background=given.background,
+                                               history=history, earlier=earlier,
                                                on_say=lambda say: self.announcer.follow_up(job_id, gw.restore(say)))
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None
@@ -99,8 +106,28 @@ class Dispatcher:
                 proposed = self.remember(job_id, answer.memory, gw)
                 if proposed:
                     full += f"\n\n*(Proposed as decision {proposed}, for review.)*"
-            return jobs.Outcome(full, gw.restore(answer.say))
+            # Kept redacted, so a follow-up sends exactly these again
+            reply = f"SAY: {answer.say}\n\n{answer.text}"
+            return jobs.Outcome(full, gw.restore(answer.say), sent=out.text, reply=reply)
         return self.sending(run, announce=True)
+
+    def thread(self, job_id):
+        """The job's thread so far, for a follow-up: the last THREAD_TURNS exchanges in full, as Claude
+        saw them, and a summary of the ones before, from their questions and spoken lines. Both are
+        redacted, as they were stored."""
+        assert self.jobs is not None
+        before = self.jobs.earlier(job_id)
+        if not before:
+            return [], None
+        recent, older = before[-THREAD_TURNS:], before[:-THREAD_TURNS][-SUMMED_TURNS:]
+        history = [claude.Turn(job["sent"], job["reply"]) for job in recent]
+        earlier = None
+        if older:
+            lines = [f"- Asked: {job['sent']}\n  Answered: {claude.split_say(job['reply'])[0]}" for job in older]
+            earlier = "Earlier in this conversation, in short:\n\n" + "\n".join(lines)
+        log.info("job %d follows up %d earlier question(s), %d in full", job_id, len(recent) + len(older), len(recent),
+                 extra={"event": "threaded", "job": job_id, "turns": len(recent), "summed": len(older)})
+        return history, earlier
 
     def remember(self, job_id, memory, gw):
         """Write the decision Claude proposed to its question's project, for review. Returns where it

@@ -22,9 +22,13 @@ current_job: ContextVar[int] = ContextVar("current_job")
 
 @dataclass(frozen=True)
 class Outcome:
-    """What a kind can return instead of plain text: the full result, and a short line to speak."""
+    """What a kind can return instead of plain text: the full result, and a short line to speak. A kind
+    that sends text out of the house also gives what it sent and got back, redacted, so a follow-up in
+    the same thread can send them again exactly."""
     result: str
     say: str | None = None
+    sent: str | None = None
+    reply: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +71,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     say TEXT,
     sink TEXT,
     announced TEXT,
-    project TEXT
+    project TEXT,
+    sent TEXT,
+    reply TEXT
 );
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs (status, id);
 CREATE TABLE IF NOT EXISTS state (
@@ -79,7 +85,7 @@ CREATE TABLE IF NOT EXISTS state (
 
 # Columns added after the first release, for databases made before them
 ADDED_COLUMNS = {"reason": "TEXT", "approved": "TEXT", "say": "TEXT", "sink": "TEXT", "announced": "TEXT",
-                 "project": "TEXT"}
+                 "project": "TEXT", "sent": "TEXT", "reply": "TEXT"}
 
 
 def now_iso() -> str:
@@ -125,6 +131,20 @@ class Jobs:
     def announced(self, job_id: int, sink: str) -> None:
         """Note where a job's answer was spoken."""
         self.db.execute("UPDATE jobs SET sink = ?, announced = ? WHERE id = ?", (sink, now_iso(), job_id))
+
+    def latest_answered(self, kinds: tuple[str, ...]) -> dict[str, Any] | None:
+        """The newest done job of one of `kinds`."""
+        marks = ", ".join("?" * len(kinds))
+        row = self.db.execute(f"SELECT * FROM jobs WHERE status = 'done' AND kind IN ({marks}) ORDER BY id DESC LIMIT 1",
+                              kinds).fetchone()
+        return dict(row) if row else None
+
+    def earlier(self, job_id: int) -> list[dict[str, Any]]:
+        """The jobs before this one in its thread that were answered, with what was sent and got back,
+        oldest first."""
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM jobs WHERE thread = (SELECT thread FROM jobs WHERE id = ?) AND id < ? "
+            "AND status = 'done' AND sent IS NOT NULL AND reply IS NOT NULL ORDER BY id", (job_id, job_id))]
 
     def latest(self, *statuses: str) -> dict[str, Any] | None:
         """The newest job, or the newest with one of `statuses`."""
@@ -324,6 +344,8 @@ class Jobs:
         seconds = round(time.monotonic() - began, 3)
         outcome = result if isinstance(result, Outcome) else Outcome(result)
         self.finish(job_id, "done", result=outcome.result, say=outcome.say)
+        if outcome.sent is not None:
+            self.db.execute("UPDATE jobs SET sent = ?, reply = ? WHERE id = ?", (outcome.sent, outcome.reply, job_id))
         log.info("job %d done in %.1f s", job_id, seconds, extra={"event": "done", "seconds": seconds, **extra})
 
     def finish(self, job_id: int, status: str, result: str | None = None, error: str | None = None,

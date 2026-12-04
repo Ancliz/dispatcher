@@ -5,7 +5,7 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.1.0. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+Version 0.1.1. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
 Questions can belong to a project in the notes repo, and Claude gets that project's background.
 
@@ -170,6 +170,7 @@ Home Assistant only passes each command on and speaks the answer.
 | "Follow me" | Clears the override |
 | "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
 | "The {project} one", "neither of them" | Answers "which project is that about?" |
+| "Claude, tell me more", "follow up with Claude, {question}" | Continues the last answer's conversation, in its project |
 
 The acknowledgement plays at once: each is fixed text, so Home Assistant caches its speech after its first use. The answer follows
 as soon as Claude has written its spoken line, which comes first, without the announcement chime and
@@ -194,6 +195,16 @@ curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the loun
 
 `POST /override {"target": ...}` sets the override for anything else, with the same loose
 matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
+
+## Follow-ups
+
+"Claude, tell me more" or "follow up with Claude, what about Cat5e" continues the conversation of the
+last answered question: the same thread, project and kind (`quick` or `think`). Claude gets the last
+two exchanges in full, exactly as they were sent and answered (redacted), and the questions and
+spoken lines of up to ten before them, as a short summary. A cache breakpoint goes after the latest
+reply, so a run of follow-ups reuses it. Claude's name is needed: a bare "tell me more" would also
+catch follow-ups meant for the local language model. `POST /jobs` with `"thread"` does the same for
+anything else.
 
 ## Notes
 
@@ -402,6 +413,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `memory_proposed` | info | `project`, `decision` (the file name), `supersedes`: a decision from an answer, written for review |
 | `memory_dropped` | info | `job`: Claude proposed a decision for a question with no project, so it wasn't kept |
 | `memory_failed` | warning | `job`, `reason`: a proposed decision couldn't be written; the answer still stands |
+| `threaded` | info | `job`, `turns` (sent in full), `summed`: a follow-up went with its conversation so far |
 | `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
 | `notes_unredacted` | warning | `project`, `count`: real names in the notes, replaced before sending; run `notes check` |

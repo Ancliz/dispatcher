@@ -933,7 +933,7 @@ def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplo
     async def body(d, fake):
         (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
 
-        async def answering(route, text, on_say=None, background=None):
+        async def answering(route, text, **given):
             return claude.Answer("Run a cable.", "It's the fix.", {},
                                  claude.Memory("Cable for <HOST-1>", "Robin will run it.", None))
         d.claude.ask = answering
@@ -950,3 +950,35 @@ def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplo
     assert "status: proposed\nproposed_by: job 1\n" in written
     assert written.endswith("# Cable for <HOST-1>\n\n<PERSON-1> will run it.")  # a name that slipped in is redacted
     assert "job 2 proposed a decision but has no project" in caplog.text
+
+# Follow-up threads
+
+def test_tell_me_more_continues_the_last_answer_s_thread_with_its_history(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        nothing = await say(d, action="more")
+        first, _ = d.jobs.add("quick", "first question", project="homelab")
+        await until(lambda: d.jobs.get(first)["status"] == "done")
+        more = await say(d, action="more")
+        await until(lambda: d.jobs.latest()["status"] == "done")
+        follow = await say(d, action="more", request="and a third")
+        await until(lambda: d.jobs.latest()["status"] == "done")
+        for _ in range(2):
+            d.jobs.add("quick", "again", thread=first)
+            await until(lambda: d.jobs.latest()["status"] == "done")
+        return nothing, more, follow, [(j["thread"], j["project"], j["request"]) for j in map(d.jobs.get, range(1, 4))]
+
+    nothing, more, follow, made = run_dispatcher(tmp_path, body)
+    assert nothing == "There's nothing to follow up yet."
+    assert more in ACKNOWLEDGEMENTS and follow in ACKNOWLEDGEMENTS
+    assert made == [(1, "homelab", "first question"), (1, "homelab", "Tell me more about that."), (1, "homelab", "and a third")]
+    # The second question has the first as a turn; the third has both; the fifth sums up the first two
+    capture = sorted(os.listdir(tmp_path / "captures"))
+    messages = [json.loads((tmp_path / "captures" / n).read_text())["request"]["messages"] for n in capture]
+    assert [m["role"] for m in messages[1]] == ["user", "assistant", "user"]
+    assert messages[1][0]["content"][-1]["text"] == "first question"
+    assert messages[1][1]["content"][0]["text"].startswith("SAY: Captured; nothing was sent.")
+    assert [m["role"] for m in messages[2]] == ["user", "assistant", "user", "assistant", "user"]
+    assert messages[4][0]["content"][-1]["text"].startswith("Earlier in this conversation, in short:\n\n- Asked: first question")
+    assert len(messages[4]) == 5  # two in full, the rest summed up

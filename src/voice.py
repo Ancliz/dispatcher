@@ -62,12 +62,13 @@ class Voice:
         {"action": "ask", "request": ..., "think": false}, "latest", "approve", "cancel",
         {"action": "updates", "target": ...}, "follow", {"action": "project", "target": ...}, where
         the target is a project, "automatic" or "no project", and {"action": "pick", "target": ...},
-        the answer to "which project is that about?"."""
+        the answer to "which project is that about?", and {"action": "more", "request": ...}, a
+        follow-up to the last answer ("tell me more" without a request)."""
         body = await json_body(request)
         action = body.get("action") if body else None
         handlers = {"ask": self.ask, "latest": self.latest, "approve": self.approve,
                     "cancel": self.cancel, "updates": self.updates, "follow": self.follow, "project": self.project,
-                    "pick": self.pick}
+                    "pick": self.pick, "more": self.more}
         if action not in handlers:
             return web.json_response({"error": f"'action' must be one of {', '.join(handlers)}"}, status=400)
         assert body is not None
@@ -82,11 +83,11 @@ class Voice:
             return self.ask_which(text.strip(), think, found.candidates)
         return self.queue(text.strip(), think, found.project)
 
-    def queue(self, text, think, project):
+    def queue(self, text, think, project, thread=None):
         """Queue a question and say so, or say why it wasn't."""
         assert self.jobs is not None
         try:
-            job_id, held = self.jobs.add("think" if think else "quick", text, project=project)
+            job_id, held = self.jobs.add("think" if think else "quick", text, thread, project)
         except gateway.GatewayError:
             return "I can't ask Claude right now: the privacy check isn't working, so nothing was sent."
         except ValueError:
@@ -133,6 +134,17 @@ class Voice:
             return f"I don't know a project called {heard}. Is it {spoken_list(pending.candidates, 'or')}?"
         self.pending = None
         return self.queue(pending.text, pending.think, project)
+
+    async def more(self, body):
+        """A follow-up to the last answer, in its thread, project and kind, so Claude has the
+        conversation so far."""
+        assert self.jobs is not None
+        request = body.get("request")
+        text = request.strip() if isinstance(request, str) and request.strip() else "Tell me more about that."
+        last = self.jobs.latest_answered(("quick", "think"))
+        if last is None:
+            return "There's nothing to follow up yet."
+        return self.queue(text, last["kind"] == "think", last["project"], last["thread"])
 
     async def latest(self, body):
         assert self.jobs is not None
