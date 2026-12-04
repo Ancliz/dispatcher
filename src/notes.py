@@ -2,6 +2,7 @@
 
     projects/<project>/state.md                   where the project stands now
     projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+    conversations/YYYY-MM-DD.md                   what was asked and answered each day
 
 Notes hold only redacted text, with placeholders such as <HOST-1>, so they can go to Claude as they
 are; the pre-commit hook refuses real names. The Markdown files are the truth. The full-text index
@@ -11,7 +12,7 @@ in the dispatcher's data folder is built from them, and rebuilt whenever they ch
 import logging, os, re, sqlite3, stat, subprocess, time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from typing import cast
 
 import yaml
@@ -56,6 +57,7 @@ What Claude should know about each project. Only redacted text goes here: placeh
 
     projects/<project>/state.md                   where the project stands now
     projects/<project>/decisions/NNNN-slug.md     one decision each
+    conversations/YYYY-MM-DD.md                   what was asked and answered each day, written by the dispatcher
 
 A decision starts with YAML frontmatter:
 
@@ -83,6 +85,11 @@ CLOSE = 0.6
 
 # The most projects to ask about when a question is ambiguous
 MOST_CANDIDATES = 3
+
+# The folder the day's conversations are written to, one file a day
+CONVERSATIONS = "conversations"
+# A conversation's heading in a day's file, which gives its thread
+CONVERSATION_HEADING = re.compile(r"^## \d\d:\d\d · conversation (\d+)", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -387,6 +394,49 @@ class Notes:
                  extra={"event": "memory_proposed", "project": project, "decision": name, "supersedes": replaced})
         return name
 
+    def write_exchange(self, when: datetime, thread: int, project: str | None, question: str, say: str,
+                       answer: str, proposed: str | None = None) -> str:
+        """Add a question and its answer to the day's conversation log, conversations/YYYY-MM-DD.md, and
+        return that path, relative to the notes repo. Exchanges in the same thread go under one
+        heading, while it's the last conversation of the day. All the text must be redacted; `say` is
+        the spoken line and `answer` the full answer, which is folded away unless it adds to the spoken
+        line. `proposed` is project/file of a decision the answer proposed. Raises NotesError."""
+        if not self.exists():
+            raise NotesError(f"there's no notes repo at {self.root}")
+        name = f"{when:%Y-%m-%d}.md"
+        path = os.path.join(self.root, CONVERSATIONS, name)
+        try:
+            with open(path, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = f"# Conversations, {when:%A} {when.day} {when:%B %Y}"
+        except (OSError, UnicodeDecodeError) as err:
+            raise NotesError(f"cannot read {CONVERSATIONS}/{name}: {err}") from None
+        headings = CONVERSATION_HEADING.findall(text)
+        parts: list[str] = []
+        if not headings or int(headings[-1]) != thread:
+            where = f" · [{project}](../projects/{project}/state.md)" if project else ""
+            parts.append(f"## {when:%H:%M} · conversation {thread}{where}")
+            parts.append(f"**You:** {one_line(question)}")
+        else:
+            parts.append(f"**You, {when:%H:%M}:** {one_line(question)}")
+        parts.append(f"**Claude:** {one_line(say)}")
+        if answer.strip() and one_line(answer) != one_line(say):
+            folded = "\n".join(f"> {line}".rstrip() for line in answer.strip().splitlines())
+            parts.append(f"> [!quote]- Full answer\n{folded}")
+        if proposed:
+            decision_project, decision = proposed.split("/", 1)
+            parts.append(f"Proposed [decision {decision[:4]}](../projects/{decision_project}/decisions/{decision}), for review.")
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text + "\n\n" + "\n\n".join(parts))
+        except OSError as err:
+            raise NotesError(f"cannot write {CONVERSATIONS}/{name}: {err.strerror}") from None
+        log.info("added an exchange to %s/%s", CONVERSATIONS, name,
+                 extra={"event": "conversation_logged", "file": name, "conversation": thread, "project": project})
+        return f"{CONVERSATIONS}/{name}"
+
     def proposed(self) -> list[Decision]:
         """Every decision waiting for review, oldest first."""
         return [d for p in self.projects() for d in self.decisions(p) if d.status == "proposed"]
@@ -455,14 +505,27 @@ class Finding:
 
 def check(gw: gateway.Gateway, files: Iterable[tuple[str, str]]) -> list[Finding]:
     """Run the gateway over each (path, text) without saving anything: a note must already be
-    redacted. The folder and file names are checked too, as words, since they end up in briefs."""
+    redacted. The folder and file names are checked too, as words, since they end up in briefs.
+    Architecture terms in a conversation log aren't reported: each was approved when it was sent."""
     found: list[Finding] = []
     for path, text in files:
         words = re.sub(r"\.md$|[/\\]", " ", path)
         out = gw.redact(f"{words}\n{text}", save=False)
-        if out.replaced or out.architecture:
-            found.append(Finding(path, out.replaced, out.architecture))
+        architecture = [] if conversation_log(path) else out.architecture
+        if out.replaced or architecture:
+            found.append(Finding(path, out.replaced, architecture))
     return found
+
+
+def conversation_log(path: str) -> bool:
+    """Whether `path`, relative to the notes repo or not, is a day's conversation log."""
+    parts = re.split(r"[/\\]", os.path.normpath(path))
+    return len(parts) >= 2 and parts[-2] == CONVERSATIONS
+
+
+def one_line(text: str) -> str:
+    """`text` on one line, for the log's question and spoken line."""
+    return " ".join(text.split())
 
 
 def staged_notes(repo: str) -> list[tuple[str, str]]:

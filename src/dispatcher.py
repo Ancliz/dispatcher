@@ -102,14 +102,31 @@ class Dispatcher:
             except (gateway.GatewayError, claude.ClaudeError) as err:
                 raise jobs.JobError(str(err)) from None
             full = gw.restore(answer.text)
-            if answer.memory:
-                proposed = self.remember(job_id, answer.memory, gw)
-                if proposed:
-                    full += f"\n\n*(Proposed as decision {proposed}, for review.)*"
+            proposed = self.remember(job_id, answer.memory, gw) if answer.memory else None
+            if proposed:
+                full += f"\n\n*(Proposed as decision {proposed}, for review.)*"
+            if self.args.conversations:
+                self.log_exchange(job_id, out.text, answer, proposed, gw)
             # Kept redacted, so a follow-up sends exactly these again
             reply = f"SAY: {answer.say}\n\n{answer.text}"
             return jobs.Outcome(full, gw.restore(answer.say), sent=out.text, reply=reply)
         return self.sending(run, announce=True)
+
+    def log_exchange(self, job_id, question, answer, proposed, gw):
+        """Add the question and Claude's answer to the day's conversation log in the notes repo. Both
+        are already redacted; they're redacted once more in case a name slipped in. A problem is
+        logged, and the answer still stands."""
+        assert self.jobs is not None
+        job = self.jobs.get(job_id)
+        if job is None:
+            return
+        try:
+            out = gw.redact(BRIEF_SEPARATOR.join(part.replace("\x00", "") for part in (question, answer.say, answer.text)))
+            question, say, text = out.text.split(BRIEF_SEPARATOR)
+            self.notes.write_exchange(datetime.now(), job["thread"], job["project"], question, say, text, proposed)
+        except (notes.NotesError, gateway.GatewayError) as err:
+            log.warning("couldn't log job %d's exchange: %s", job_id, err,
+                        extra={"event": "conversation_log_failed", "job": job_id, "reason": str(err)})
 
     def thread(self, job_id):
         """The job's thread so far, for a follow-up: the last THREAD_TURNS exchanges in full, as Claude
@@ -665,6 +682,9 @@ def main():
     p.add_argument("--project-entity", default=env("DISPATCH_PROJECT_ENTITY", "input_select.claude_project"),
                    help="the input_select that sets the notes project new questions belong to; its options are the notes projects")
     p.add_argument("--notes", default=notes_dir, help="the notes repo")
+    p.add_argument("--no-conversations", dest="conversations", action="store_false",
+                   default=env("DISPATCH_CONVERSATIONS", "1").lower() not in ("0", "false", "no", "off"),
+                   help="don't keep a daily log of what was asked and answered in the notes repo")
     p.add_argument("--state-budget", type=int, default=int(env("DISPATCH_STATE_BUDGET", "8000")),
                    help="characters of a project's state.md before a warning to trim it")
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",

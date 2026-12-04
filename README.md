@@ -244,6 +244,7 @@ A separate git repo, `memory/` beside this project by default, holds what Claude
 
     projects/<project>/state.md                   where the project stands now
     projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+    conversations/YYYY-MM-DD.md                   what was asked and answered each day
 
 The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
 with **Automatic** (the default) and **No project**. Set it by voice ("switch Claude to the homelab
@@ -313,6 +314,18 @@ decision stops the index being rebuilt, and the error names the file.
 
 The repo can be opened as an Obsidian vault for reading and review; Obsidian's window layout is
 gitignored. To read it on the phone, sync it with git or Syncthing rather than Obsidian Sync.
+
+### Conversation logs
+
+Every question Claude answers, in a project or not, is added to the day's file in
+`conversations/`. The exchanges of one conversation (a thread, so including follow-ups) go under
+one heading with its time, number and project; a later question in an earlier conversation gets a
+new heading. Each exchange is the question and Claude's spoken line, with the full answer folded
+away in an Obsidian callout. Like the rest of the notes it's redacted, so it shows placeholders;
+`restore` puts the names back for reading. The commit hook still refuses a real name in a log, but
+doesn't warn about architecture terms there, since each was approved when it was sent. Only
+questions that reach Claude are logged: the local language model's own replies never pass through
+the dispatcher. `DISPATCH_CONVERSATIONS=0` turns the logs off.
 
 ## Redaction
 

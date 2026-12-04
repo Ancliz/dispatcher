@@ -352,7 +352,8 @@ def args(tmp_path, url):
         data=str(tmp_path), ha_url=url, ha_token=TOKEN, concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
-        project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000)
+        project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
+        conversations=True)
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
@@ -1000,3 +1001,24 @@ def test_a_question_soon_after_an_answer_carries_on_its_conversation(tmp_path):
         return [(j["thread"], j["project"]) for j in (garden, follow, homelab, later)]
 
     assert run_dispatcher(tmp_path, body) == [(1, "garden"), (1, "garden"), (3, "homelab"), (4, None)]
+
+
+# Conversation logs
+
+def test_each_answer_is_added_to_the_day_s_conversation_log(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        first, _ = d.jobs.add("quick", "why is Robin's sky blue")
+        await until(lambda: d.jobs.get(first)["status"] == "done")
+        d.args.conversations = False
+        second, _ = d.jobs.add("quick", "not logged")
+        await until(lambda: d.jobs.get(second)["status"] == "done")
+        folder = tmp_path / "notes" / "conversations"
+        return [(f.name, f.read_text()) for f in folder.iterdir()], (tmp_path / "private" / "placeholders.json").read_text()
+
+    logs, placeholders = run_dispatcher(tmp_path, body)
+    assert len(logs) == 1 and logs[0][0] == f"{time.strftime('%Y-%m-%d')}.md"
+    assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue\n\n**Claude:** " in logs[0][1]
+    assert "Robin" not in logs[0][1] and "not logged" not in logs[0][1] and "Robin" in placeholders

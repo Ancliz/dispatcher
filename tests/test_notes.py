@@ -1,7 +1,7 @@
 """Notes store tests. Every name here is made up."""
 
 import os, subprocess, sys
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -161,6 +161,75 @@ def test_check_refuses_real_names_and_warns_about_architecture(gw):
         ("projects/fileserver/state.md", ["fileserver"], [])
     ]
     assert not os.path.exists(gw.map_path)  # a check saves nothing
+
+
+def test_a_conversation_log_s_architecture_was_approved_so_only_names_are_refused(gw):
+    found = notes.check(gw, [
+        ("conversations/2026-12-05.md", "**You:** is Zigbee2MQTT worth it\n\n**Claude:** Yes."),
+        ("conversations/2026-12-06.md", "**You:** ask Robin"),
+        ("homelab/decisions/0003-zigbee.md", "Zigbee2MQTT on channel 25")
+    ])
+    assert [(f.path, list(f.identifiers.values()), f.architecture) for f in found] == [
+        ("conversations/2026-12-06.md", ["Robin"], []),
+        ("homelab/decisions/0003-zigbee.md", [], ["Zigbee2MQTT"])
+    ]
+
+
+# Conversation logs
+
+def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path):
+    at = lambda h, m: datetime(2026, 12, 5, h, m)
+    first = store.write_exchange(at(9, 5), 31, None, "what is  elliptic\ncurve cryptography", "A way to sign data.",
+                                 "## Elliptic curves\n\nSmall keys.\n\nMostly safe.")
+    store.write_exchange(at(9, 6), 31, None, "is it safe", "Mostly.", "Mostly.")
+    store.write_exchange(at(9, 30), 35, "homelab", "should backups move", "Yes, to <HOST-1>.", "Yes.",
+                         proposed="homelab/0003-move-backups.md")
+    store.write_exchange(at(9, 40), 31, None, "back to curves", "Sure.", "")
+    later = store.write_exchange(datetime(2026, 12, 6, 0, 1), 31, None, "one more", "Fine.", "")
+    assert first == "conversations/2026-12-05.md" and later == "conversations/2026-12-06.md"
+    assert (tmp_path / "notes" / first).read_text() == """\
+# Conversations, Saturday 5 December 2026
+
+## 09:05 · conversation 31
+
+**You:** what is elliptic curve cryptography
+
+**Claude:** A way to sign data.
+
+> [!quote]- Full answer
+> ## Elliptic curves
+>
+> Small keys.
+>
+> Mostly safe.
+
+**You, 09:06:** is it safe
+
+**Claude:** Mostly.
+
+## 09:30 · conversation 35 · [homelab](../projects/homelab/state.md)
+
+**You:** should backups move
+
+**Claude:** Yes, to <HOST-1>.
+
+> [!quote]- Full answer
+> Yes.
+
+Proposed [decision 0003](../projects/homelab/decisions/0003-move-backups.md), for review.
+
+## 09:40 · conversation 31
+
+**You:** back to curves
+
+**Claude:** Sure."""
+    assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n")
+
+
+def test_a_conversation_log_needs_the_notes_repo(tmp_path):
+    with pytest.raises(notes.NotesError, match="no notes repo"):
+        notes.Notes(str(tmp_path / "missing"), str(tmp_path / "index.db")).write_exchange(
+            datetime(2026, 12, 5, 9, 5), 1, None, "q", "a", "a")
 
 
 # The repo and its hook
