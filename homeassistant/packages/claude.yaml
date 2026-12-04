@@ -56,16 +56,17 @@ script:
   ask_claude:
     alias: Ask Claude
     description: >-
-      Hands a question to Claude, a more capable assistant outside the house, for technical,
-      research or planning questions too involved to answer well yourself. Claude's answer is
-      spoken separately, straight after your reply for a quick question and later for one that
-      needs thought, so don't answer the question yourself: tell the user what this returns. Not
-      for controlling devices, timers or simple facts.
+      Passes the user's request to Claude, a more capable assistant outside the house, which
+      answers everything that isn't about the house: questions about the world, facts, advice,
+      jokes, stories, plans, anything technical, projects, and follow-ups to Claude's answers.
+      Use it even when you know the answer. Claude's answer is spoken separately, straight after
+      your reply for a quick request and later for one that needs thought, so don't answer
+      yourself: say only what this returns. Not for devices, music, timers, lists or the time.
     icon: mdi:robot
     mode: parallel
     fields:
       request:
-        description: The user's question in full, in their own words.
+        description: Exactly what the user said, word for word. Don't rephrase, summarise or add to it.
         required: true
         selector:
           text:

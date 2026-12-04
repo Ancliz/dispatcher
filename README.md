@@ -156,8 +156,8 @@ Home Assistant only passes each command on and speaks the answer.
 5. In Settings → Voice assistants, turn on **Prefer handling commands locally** for your assistant,
    so these sentences match before the language model sees them. To let the language model hand
    questions to Claude by itself, expose `script.ask_claude` and `script.claude_answer` on the
-   Expose tab. Expose `script.claude_pick_project` too, so a bare project name answers "which
-   project is that about?".
+   Expose tab, and see [Without saying "ask Claude"](#without-saying-ask-claude). Expose
+   `script.claude_pick_project` too, so a bare project name answers "which project is that about?".
 
 | Say | Does |
 | --- | --- |
@@ -183,6 +183,33 @@ dispatcher can't be reached, the assistant says so.
 The override is remembered: Home Assistant puts a YAML dropdown back to its first option when it
 restarts, so the dispatcher sets it back to the last choice once it has filled the options again.
 A choice made in Home Assistant's UI counts too.
+
+### Without saying "ask Claude"
+
+The local language model can pass anything that isn't about the house to Claude by itself, so you
+just say what you want. It needs `script.ask_claude` exposed, and lines like these at the start of
+the conversation agent's instructions (Settings → Voice assistants → the agent → Instructions):
+
+```text
+You work with Claude, a more capable assistant outside the house.
+You handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
+Everything else goes to Claude: call script__ask_claude with exactly what the user said, then say only what it returns. That includes every question about the world, the weather and forecasts (the house has none), facts, advice, recommendations, jokes, stories, poems, plans, anything technical, anything about projects or what was decided before, and follow-ups to what Claude answered. Do this even when you think you know the answer. The general knowledge questions mentioned further down go to Claude too.
+If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
+For example, all of these go to Claude: "why does my container keep restarting", "should I water the garden today", "what's the network project up to", "remind me what we decided about the shed", "which one would you use", "tell me a joke".
+Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said.
+```
+
+Take out any line telling it to answer general questions or tell jokes itself. Each line is
+there for a mistake qwen3.5:4b made without it: answering itself, rewording the question, saying
+something was "one for Claude" without passing it on, or looking for a forecast among the devices.
+"Ask Claude ..." still goes straight to Claude, for when it gets one wrong.
+
+[tools/route_check.py](tools/route_check.py) shows where a list of sentences would go, with the
+instructions as they are or with ones you're trying. It replays Home Assistant's exact request
+through ollama-primer, and only reads the model's first choice, so nothing in the house changes.
+With the lines above, qwen3.5:4b routed 112 of 118 sentences (house and not, each run twice) as
+expected; the misses were easy questions it answered itself. At temperature 0.2 it was 116 of 118,
+missing only the weather, where it offers to ask Claude instead.
 
 `POST /voice` is what the scripts call. It always answers 200 with `{"speech": ...}`, because
 Home Assistant's REST command can't read the body of an error answer:
@@ -474,6 +501,7 @@ Left out on purpose:
 | --- | --- |
 | `src/` | The service: `dispatcher.py` (the HTTP API, job kinds and the command line), `announcer.py` (says answers and follows Home Assistant), `voice.py` (the voice commands), `notes.py` (the notes repo and its index), `jobs.py`, `gateway.py`, `homeassistant.py` (talks to Home Assistant), `claude.py`, `announce.py` (where answers go), `logsetup.py` |
 | `tests/` | pytest tests, with made-up data only |
+| `tools/` | `route_check.py`, where the local language model would send a list of sentences |
 | `config/` | Log configs, and the example term list and targets |
 | `grafana/` | The dashboard |
 | `homeassistant/` | The Home Assistant package and sentences for asking by voice |
