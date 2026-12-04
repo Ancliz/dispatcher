@@ -206,6 +206,11 @@ reply, so a run of follow-ups reuses it. Claude's name is needed: a bare "tell m
 catch follow-ups meant for the local language model. `POST /jobs` with `"thread"` does the same for
 anything else.
 
+A question asked within five minutes of Claude's last answer carries on its conversation too, since
+the language model passes on a follow-up such as "and the other one?" as it was said. It starts a
+new conversation instead if it's clearly about another project, or the project dropdown says
+otherwise.
+
 ## Notes
 
 A separate git repo, `memory/` beside this project by default, holds what Claude should know about each project:

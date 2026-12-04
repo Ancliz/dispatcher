@@ -6,6 +6,7 @@ Assistant only passes commands on. What was asked is never logged.
 
 import random, re, time
 from dataclasses import dataclass
+from datetime import datetime
 
 from aiohttp import web
 
@@ -33,10 +34,26 @@ HOLD_ON = "Hold on."
 # How long a question waits for you to say which project it's about, in seconds
 PICK_WAIT = 180
 
+# A question asked within this many seconds of Claude's last answer carries on its conversation, the
+# way Home Assistant keeps its own going for five minutes. The language model passes on follow-ups
+# such as "and the other one?" as they were said, so Claude needs what came before
+FOLLOW_SECONDS = 300
+
 
 def spoken_list(items, last="and"):
     """"a", "a and b", "a, b and c"; or with last="or", "a, b or c"."""
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" {last} " + items[-1]
+
+
+def carries_on(found, project):
+    """Whether a question can carry on a conversation in `project`: it isn't clearly about another
+    project (`found`, a notes.Inference), and the dropdown, if set to a project or No project,
+    agrees."""
+    if found.candidates:
+        return project in found.candidates
+    if found.why in ("chosen", "none chosen"):
+        return found.project == project
+    return found.project is None or found.project == project
 
 
 @dataclass(frozen=True)
@@ -79,9 +96,21 @@ class Voice:
         if not isinstance(text, str) or not text.strip():
             return "I didn't catch the question."
         found = self.project_for(text.strip())
+        last = self.recent()
+        if last is not None and carries_on(found, last["project"]):
+            return self.queue(text.strip(), think, last["project"], last["thread"])
         if found.candidates:
             return self.ask_which(text.strip(), think, found.candidates)
         return self.queue(text.strip(), think, found.project)
+
+    def recent(self):
+        """Claude's last answer to a question, if it came within FOLLOW_SECONDS."""
+        assert self.jobs is not None
+        last = self.jobs.latest_answered(("quick", "think"))
+        if last is None or not last["finished"]:
+            return None
+        age = datetime.now().astimezone() - datetime.fromisoformat(last["finished"])
+        return last if age.total_seconds() < FOLLOW_SECONDS else None
 
     def queue(self, text, think, project, thread=None):
         """Queue a question and say so, or say why it wasn't."""

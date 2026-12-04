@@ -982,3 +982,21 @@ def test_tell_me_more_continues_the_last_answer_s_thread_with_its_history(tmp_pa
     assert [m["role"] for m in messages[2]] == ["user", "assistant", "user", "assistant", "user"]
     assert messages[4][0]["content"][-1]["text"].startswith("Earlier in this conversation, in short:\n\n- Asked: first question")
     assert len(messages[4]) == 5  # two in full, the rest summed up
+
+def test_a_question_soon_after_an_answer_carries_on_its_conversation(tmp_path):
+    two_projects(tmp_path)
+
+    async def body(d, fake):
+        async def ask(request):
+            await say(d, action="ask", request=request)
+            await until(lambda: d.jobs.latest()["status"] == "done")
+            return d.jobs.latest()
+
+        garden = await ask("how is the garden project going")
+        follow = await ask("and the other one")
+        homelab = await ask("how is the homelab project going")
+        d.jobs.db.execute("UPDATE jobs SET finished = '2026-01-01T00:00:00.000+00:00' WHERE id = ?", (homelab["id"],))
+        later = await ask("and the other one")
+        return [(j["thread"], j["project"]) for j in (garden, follow, homelab, later)]
+
+    assert run_dispatcher(tmp_path, body) == [(1, "garden"), (1, "garden"), (3, "homelab"), (4, None)]
