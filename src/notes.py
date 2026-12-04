@@ -1,8 +1,11 @@
 """The notes repo: what Claude should know about each project, kept as Markdown in git.
 
-    projects/<project>/state.md                   where the project stands now
-    projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
-    conversations/YYYY-MM-DD.md                   what was asked and answered each day
+    <project>/state.md                   where the project stands now
+    <project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+    conversations/YYYY-MM-DD.md          what was asked and answered each day
+
+A project is a top-level folder with a state.md or a decisions folder, so other folders (Obsidian's
+attachments, say) are left alone.
 
 Notes hold only redacted text, with placeholders such as <HOST-1>, so they can go to Claude as they
 are; the pre-commit hook refuses real names. The Markdown files are the truth. The full-text index
@@ -55,9 +58,11 @@ README = """\
 
 What Claude should know about each project. Only redacted text goes here: placeholders such as <HOST-1> stand for real names, which never leave the machine. The pre-commit hook refuses a commit that has a real name in it, and warns about architecture terms.
 
-    projects/<project>/state.md                   where the project stands now
-    projects/<project>/decisions/NNNN-slug.md     one decision each
-    conversations/YYYY-MM-DD.md                   what was asked and answered each day, written by the dispatcher
+    <project>/state.md                   where the project stands now
+    <project>/decisions/NNNN-slug.md     one decision each
+    conversations/YYYY-MM-DD.md          what was asked and answered each day, written by the dispatcher
+
+A project is any top-level folder with a state.md or a decisions folder.
 
 A decision starts with YAML frontmatter:
 
@@ -71,7 +76,7 @@ A decision starts with YAML frontmatter:
 
 Only accepted decisions are given to Claude. Superseded ones stay for the record. Proposed ones are written by the dispatcher from Claude's answers, uncommitted: accept one by setting its status to accepted (marking any decision it replaces superseded) and committing it, or delete it. Link with standard Markdown, [like this](0007-foo.md), not [[wikilinks]], so links work everywhere. Open the folder in Obsidian to read and review; edit as plain Markdown. To read a note with the real names put back:
 
-    <dispatcher>/.venv/bin/python <dispatcher>/src/dispatcher.py restore projects/<project>/state.md"""
+    <dispatcher>/.venv/bin/python <dispatcher>/src/dispatcher.py restore <project>/state.md"""
 
 HOOK = """\
 #!/bin/sh
@@ -214,20 +219,25 @@ class Notes:
 
     @property
     def projects_dir(self) -> str:
-        return os.path.join(self.root, "projects")
+        """Where the project folders are: the top of the notes repo."""
+        return self.root
 
     def exists(self) -> bool:
         return os.path.isdir(self.projects_dir)
 
     def projects(self) -> list[str]:
-        """The projects, by folder name. Folders that aren't valid project names are skipped."""
+        """The projects, by folder name: the top-level folders with a state.md or a decisions folder.
+        Folders that aren't valid project names (hidden ones such as .obsidian) and the conversation
+        logs are skipped."""
         try:
             names = os.listdir(self.projects_dir)
         except FileNotFoundError:
             return []
         except OSError as err:
             raise NotesError(f"cannot read {self.projects_dir}: {err.strerror}") from None
-        return sorted(n for n in names if PROJECT_NAME.fullmatch(n) and os.path.isdir(os.path.join(self.projects_dir, n)))
+        return sorted(n for n in names if PROJECT_NAME.fullmatch(n) and n != CONVERSATIONS
+                      and (os.path.isfile(os.path.join(self.projects_dir, n, "state.md"))
+                           or os.path.isdir(os.path.join(self.projects_dir, n, "decisions"))))
 
     def check_project(self, project: str) -> None:
         if project not in self.projects():
@@ -415,7 +425,7 @@ class Notes:
         headings = CONVERSATION_HEADING.findall(text)
         parts: list[str] = []
         if not headings or int(headings[-1]) != thread:
-            where = f" · [{project}](../projects/{project}/state.md)" if project else ""
+            where = f" · [{project}](../{project}/state.md)" if project else ""
             parts.append(f"## {when:%H:%M} · conversation {thread}{where}")
             parts.append(f"**You:** {one_line(question)}")
         else:
@@ -426,7 +436,7 @@ class Notes:
             parts.append(f"> [!quote]- Full answer\n{folded}")
         if proposed:
             decision_project, decision = proposed.split("/", 1)
-            parts.append(f"Proposed [decision {decision[:4]}](../projects/{decision_project}/decisions/{decision}), for review.")
+            parts.append(f"Proposed [decision {decision[:4]}](../{decision_project}/decisions/{decision}), for review.")
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
@@ -545,11 +555,11 @@ def init(root: str, python: str, dispatcher: str) -> list[str]:
     Leaves anything already there alone, except the hook, which is rewritten. Commits nothing.
     Returns what was made."""
     made: list[str] = []
-    os.makedirs(os.path.join(root, "projects"), exist_ok=True)
+    os.makedirs(root, exist_ok=True)
     if not os.path.isdir(os.path.join(root, ".git")):
         subprocess.run(["git", "init", "-q", root], check=True)
         made.append("a git repo")
-    for name, content in [("README.md", README), (".gitignore", GITIGNORE), (os.path.join("projects", ".gitkeep"), "")]:
+    for name, content in [("README.md", README), (".gitignore", GITIGNORE)]:
         path = os.path.join(root, name)
         if not os.path.exists(path):
             with open(path, "w", encoding="utf-8") as f:

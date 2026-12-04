@@ -36,23 +36,26 @@ def write(root, path, text):
 @pytest.fixture
 def store(tmp_path):
     root = tmp_path / "notes"
-    write(root, "projects/homelab/state.md", "Backups go to <HOST-1> nightly.\n")
-    write(root, "projects/homelab/decisions/0001-nightly-backups.md",
+    write(root, "homelab/state.md", "Backups go to <HOST-1> nightly.\n")
+    write(root, "homelab/decisions/0001-nightly-backups.md",
           decision("homelab", "Back up nightly", body="Backups run at two in the morning to <HOST-1>."))
-    write(root, "projects/homelab/decisions/0002-weekly-backups.md",
+    write(root, "homelab/decisions/0002-weekly-backups.md",
           decision("homelab", "Back up weekly", status="superseded", superseded_by="0001-nightly-backups.md",
                    body="Backups ran weekly."))
-    write(root, "projects/homelab/decisions/0003-zigbee-channel.md",
+    write(root, "homelab/decisions/0003-zigbee-channel.md",
           decision("homelab", "Use Zigbee channel 25", body="Away from the wifi."))
-    write(root, "projects/garden/decisions/0001-drip-backups.md",
+    write(root, "garden/decisions/0001-drip-backups.md",
           decision("garden", "Drip irrigation", body="Backups of water in the tank."))
-    (root / "projects" / "Not A Project").mkdir()
+    (root / "Not A Project" / "decisions").mkdir(parents=True)
+    for folder in ["attachments", ".obsidian", "conversations"]:  # not projects
+        (root / folder).mkdir()
+    write(root, "conversations/state.md", "")
     return notes.Notes(str(root), str(tmp_path / "data" / "notes.db"))
 
 
 # Reading
 
-def test_projects_are_the_folders_with_valid_names(store):
+def test_projects_are_the_top_level_folders_with_notes_and_valid_names(store):
     assert store.projects() == ["garden", "homelab"]
 
 
@@ -99,7 +102,7 @@ def test_search_finds_accepted_decisions_in_the_project_only(store):
 
 def test_a_title_match_ranks_first(store):
     write_root = store.root
-    with open(os.path.join(write_root, "projects/homelab/decisions/0004-wifi.md"), "w") as f:
+    with open(os.path.join(write_root, "homelab/decisions/0004-wifi.md"), "w") as f:
         f.write(decision("homelab", "Wifi on channel six", body="Zigbee stays clear of it."))
     assert [h.name for h in store.search("homelab", "zigbee")][0] == "0003-zigbee-channel.md"
 
@@ -118,7 +121,7 @@ def test_placeholders_match(store):
 
 def test_the_index_is_rebuilt_when_a_decision_changes(store):
     assert store.search("garden", "tomatoes") == []
-    path = os.path.join(store.root, "projects/garden/decisions/0002-tomatoes.md")
+    path = os.path.join(store.root, "garden/decisions/0002-tomatoes.md")
     with open(path, "w") as f:
         f.write(decision("garden", "Grow tomatoes"))
     assert [h.name for h in store.search("garden", "tomatoes")] == ["0002-tomatoes.md"]
@@ -127,7 +130,7 @@ def test_the_index_is_rebuilt_when_a_decision_changes(store):
 
 
 def test_a_bad_decision_stops_indexing_and_says_which(store):
-    write(Path(store.root), "projects/garden/decisions/0009-bad.md", "no frontmatter")
+    write(Path(store.root), "garden/decisions/0009-bad.md", "no frontmatter")
     with pytest.raises(notes.NotesError, match="garden/decisions/0009-bad.md"):
         store.search("garden", "anything")
 
@@ -150,15 +153,15 @@ def gw(tmp_path):
 
 def test_check_refuses_real_names_and_warns_about_architecture(gw):
     found = notes.check(gw, [
-        ("projects/homelab/state.md", "Robin backs up to <HOST-1>"),
-        ("projects/homelab/decisions/0003-zigbee.md", "Zigbee2MQTT on channel 25"),
-        ("projects/fileserver/state.md", "Fine."),
-        ("projects/homelab/clean.md", "All placeholders: <PERSON-9>")
+        ("homelab/state.md", "Robin backs up to <HOST-1>"),
+        ("homelab/decisions/0003-zigbee.md", "Zigbee2MQTT on channel 25"),
+        ("fileserver/state.md", "Fine."),
+        ("homelab/clean.md", "All placeholders: <PERSON-9>")
     ])
     assert [(f.path, list(f.identifiers.values()), f.architecture) for f in found] == [
-        ("projects/homelab/state.md", ["Robin"], []),
-        ("projects/homelab/decisions/0003-zigbee.md", [], ["Zigbee2MQTT"]),
-        ("projects/fileserver/state.md", ["fileserver"], [])
+        ("homelab/state.md", ["Robin"], []),
+        ("homelab/decisions/0003-zigbee.md", [], ["Zigbee2MQTT"]),
+        ("fileserver/state.md", ["fileserver"], [])
     ]
     assert not os.path.exists(gw.map_path)  # a check saves nothing
 
@@ -207,7 +210,7 @@ def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path
 
 **Claude:** Mostly.
 
-## 09:30 · conversation 35 · [homelab](../projects/homelab/state.md)
+## 09:30 · conversation 35 · [homelab](../homelab/state.md)
 
 **You:** should backups move
 
@@ -216,7 +219,7 @@ def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path
 > [!quote]- Full answer
 > Yes.
 
-Proposed [decision 0003](../projects/homelab/decisions/0003-move-backups.md), for review.
+Proposed [decision 0003](../homelab/decisions/0003-move-backups.md), for review.
 
 ## 09:40 · conversation 31
 
@@ -243,19 +246,19 @@ def test_init_and_the_pre_commit_hook(tmp_path, gw):
     root = tmp_path / "repo"
     data = tmp_path  # private/ is in tmp_path, from the gw fixture
     made = notes.init(str(root), sys.executable, DISPATCHER)
-    assert made == ["a git repo", "README.md", ".gitignore", os.path.join("projects", ".gitkeep"), "the pre-commit hook"]
+    assert made == ["a git repo", "README.md", ".gitignore", "the pre-commit hook"]
     assert ".obsidian/workspace.json" in (root / ".gitignore").read_text()
     # The hook finds the term list through DISPATCH_DATA, as the real one does through the default
     hook = root / ".git" / "hooks" / "pre-commit"
     hook.write_text(hook.read_text().replace("notes check", f"notes --data {data} check"))
 
-    write(root, "projects/homelab/state.md", "Robin runs it.\n")
+    write(root, "homelab/state.md", "Robin runs it.\n")
     git(root, "add", "-A")
     refused = git(root, "commit", "-qm", "x")
     assert refused.returncode != 0
     assert "real name 'Robin'; write <PERSON-1> instead" in refused.stderr
 
-    write(root, "projects/homelab/state.md", "<PERSON-1> runs Zigbee2MQTT.\n")
+    write(root, "homelab/state.md", "<PERSON-1> runs Zigbee2MQTT.\n")
     git(root, "add", "-A")
     allowed = git(root, "commit", "-qm", "x")
     assert allowed.returncode == 0, allowed.stderr
@@ -325,9 +328,9 @@ def test_superseded_decisions_do_not_count(store):
 def test_close_projects_are_ambiguous(store):
     assert store.infer("homelab or garden") == notes.Inference(None, "ambiguous", ["garden", "homelab"])
     # Both share backups and <HOST-7>; homelab shares nightly too, but 5 against 3 is close
-    with open(os.path.join(store.root, "projects/garden/state.md"), "w") as f:
+    with open(os.path.join(store.root, "garden/state.md"), "w") as f:
         f.write("Pump backups are on <HOST-7>.")
-    with open(os.path.join(store.root, "projects/homelab/state.md"), "w") as f:
+    with open(os.path.join(store.root, "homelab/state.md"), "w") as f:
         f.write("Nightly backups go to <HOST-7>.")
     assert store.infer("nightly backups on <HOST-7>") == notes.Inference(None, "ambiguous", ["homelab", "garden"])
     assert store.infer("nightly backups to <HOST-1> on <HOST-7>").project == "homelab"  # 7 against 3 isn't
@@ -338,7 +341,7 @@ def test_a_proposed_decision_is_written_next_and_not_briefed(store):
     name = store.write_decision("homelab", "Back up <HOST-1> hourly!", "Nightly loses too much.", "0001",
                                 "job 7", date(2026, 12, 5))
     assert name == "0004-back-up-host-1-hourly.md"
-    text = open(os.path.join(store.root, "projects/homelab/decisions", name)).read()
+    text = open(os.path.join(store.root, "homelab/decisions", name)).read()
     assert text.startswith("---\nproject: homelab\ndate: 2026-12-05\nstatus: proposed\nproposed_by: job 7\n"
                            "supersedes: 0001-nightly-backups.md\n---\n# Back up <HOST-1> hourly!\n\nNightly loses too much.")
     assert "[decision 0001](0001-nightly-backups.md)" in text
@@ -351,7 +354,7 @@ def test_a_proposed_decision_is_written_next_and_not_briefed(store):
 
 def test_a_proposed_decision_with_an_unknown_supersedes_is_still_written(store):
     name = store.write_decision("garden", "Mulch", "Straw.", "0042", "job 8", date(2026, 12, 5))
-    assert "supersedes" not in open(os.path.join(store.root, "projects/garden/decisions", name)).read()
+    assert "supersedes" not in open(os.path.join(store.root, "garden/decisions", name)).read()
 
 
 def test_mentions_of_decisions_become_links():

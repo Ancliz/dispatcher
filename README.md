@@ -242,9 +242,12 @@ otherwise.
 
 A separate git repo, `memory/` beside this project by default, holds what Claude should know about each project:
 
-    projects/<project>/state.md                   where the project stands now
-    projects/<project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
-    conversations/YYYY-MM-DD.md                   what was asked and answered each day
+    <project>/state.md                   where the project stands now
+    <project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
+    conversations/YYYY-MM-DD.md          what was asked and answered each day
+
+A project is a top-level folder with a `state.md` or a `decisions` folder, so other folders, such as
+Obsidian's attachments, are left alone.
 
 The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
 with **Automatic** (the default) and **No project**. Set it by voice ("switch Claude to the homelab
@@ -288,7 +291,7 @@ nothing):
 .venv/bin/python src/dispatcher.py notes init              # --notes DIR for somewhere else
 .venv/bin/python src/dispatcher.py notes check FILE...     # what the hook does, for any files
 .venv/bin/python src/dispatcher.py notes redact FILE...    # put the placeholders in, in place
-.venv/bin/python src/dispatcher.py restore projects/homelab/state.md   # read it with the real names
+.venv/bin/python src/dispatcher.py restore homelab/state.md   # read it with the real names
 .venv/bin/python src/dispatcher.py notes search homelab "when do backups run"
 .venv/bin/python src/dispatcher.py notes proposed           # decisions from answers, waiting for review
 ```

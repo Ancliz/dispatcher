@@ -712,7 +712,7 @@ def test_voice_choosing_where_updates_go(tmp_path):
 
 def projects(tmp_path, *names):
     for name in names:
-        (tmp_path / "notes" / "projects" / name).mkdir(parents=True)
+        (tmp_path / "notes" / name / "decisions").mkdir(parents=True)
 
 
 def test_the_project_dropdown_lists_the_notes_projects(tmp_path):
@@ -796,7 +796,7 @@ def sent(tmp_path):
 
 
 def test_a_job_in_a_project_is_briefed_from_its_notes(tmp_path, caplog):
-    folder = tmp_path / "notes" / "projects" / "homelab"
+    folder = tmp_path / "notes" / "homelab"
     (folder / "decisions").mkdir(parents=True)
     (folder / "state.md").write_text("Robin looks after the backups.")
     (folder / "decisions" / "0001-nightly-backups.md").write_text(
@@ -823,8 +823,8 @@ def test_a_job_in_a_project_is_briefed_from_its_notes(tmp_path, caplog):
 
 
 def test_a_job_whose_notes_are_broken_goes_without_them(tmp_path, caplog):
-    (tmp_path / "notes" / "projects" / "homelab" / "decisions").mkdir(parents=True)
-    (tmp_path / "notes" / "projects" / "homelab" / "decisions" / "0001-bad.md").write_text("no frontmatter")
+    (tmp_path / "notes" / "homelab" / "decisions").mkdir(parents=True)
+    (tmp_path / "notes" / "homelab" / "decisions" / "0001-bad.md").write_text("no frontmatter")
 
     async def body(d, fake):
         job_id, _ = d.jobs.add("quick", "when do backups run", project="homelab")
@@ -853,7 +853,7 @@ def test_voice_switches_the_project(tmp_path):
 
 
 def test_automatic_works_out_the_project_and_carries_it_on(tmp_path):
-    folder = tmp_path / "notes" / "projects" / "homelab"
+    folder = tmp_path / "notes" / "homelab"
     folder.mkdir(parents=True)
     (folder / "state.md").write_text("Nightly backups of <HOST-1> go offsite weekly.")
     projects(tmp_path, "garden")
@@ -872,7 +872,7 @@ def test_automatic_works_out_the_project_and_carries_it_on(tmp_path):
 
 def two_projects(tmp_path):
     for name in ["homelab", "garden"]:
-        folder = tmp_path / "notes" / "projects" / name
+        folder = tmp_path / "notes" / name
         folder.mkdir(parents=True)
         (folder / "state.md").write_text("The pump backups run on <HOST-7>.")
 
@@ -947,7 +947,7 @@ def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplo
     result, loose = run_dispatcher(tmp_path, body)
     assert result == "It's the fix.\n\n*(Proposed as decision homelab/0001-cable-for-host-1.md, for review.)*"
     assert loose == "It's the fix."  # no project, so nothing kept
-    written = (tmp_path / "notes" / "projects" / "homelab" / "decisions" / "0001-cable-for-host-1.md").read_text()
+    written = (tmp_path / "notes" / "homelab" / "decisions" / "0001-cable-for-host-1.md").read_text()
     assert "status: proposed\nproposed_by: job 1\n" in written
     assert written.endswith("# Cable for <HOST-1>\n\n<PERSON-1> will run it.")  # a name that slipped in is redacted
     assert "job 2 proposed a decision but has no project" in caplog.text
@@ -1001,7 +1001,6 @@ def test_a_question_soon_after_an_answer_carries_on_its_conversation(tmp_path):
         return [(j["thread"], j["project"]) for j in (garden, follow, homelab, later)]
 
     assert run_dispatcher(tmp_path, body) == [(1, "garden"), (1, "garden"), (3, "homelab"), (4, None)]
-
 
 # Conversation logs
 
