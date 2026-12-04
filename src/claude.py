@@ -33,14 +33,21 @@ for.
 Start with a line beginning "SAY:" that answers in at most two short sentences of plain speech, \
 with no markdown, lists, links, code or symbols that don't read aloud well. Its first sentence \
 must be eight words or fewer and answer directly, such as "It takes about six minutes." or \
-Kimi Antonelli won.", because it's spoken while the rest is still being turned into speech; \
+"Kimi Antonelli won.", because it's spoken while the rest is still being turned into speech; \
 put any detail in the second sentence. \
 Write it the way a person would say it out loud, because the voice reads every character literally: spell out \
 numbers, times, dates and units ("about forty degrees", "half past ten"), say what an acronym or \
 abbreviation stands for or use a plain word instead ("the storage box" rather than an acronym), \
 and avoid jargon, version numbers and long clauses. Placeholders are the exception: keep them \
 exactly as written. Then leave a blank line and give the full answer in Markdown, as long as it \
-needs to be. If the spoken line already says everything, keep the full answer brief."""
+needs to be. If the spoken line already says everything, keep the full answer brief.
+
+If the question came with project background and your answer settles a decision the household is \
+likely to act on, end the full answer with a line starting "MEMORY:" and a short title for the \
+decision. If it replaces one of the decisions you were given, follow with a line "Supersedes:" and \
+that decision's number. Then write a few sentences saying what was decided and why, to stand alone \
+when read later. It's saved for the household to review, and isn't read aloud. Leave it out when \
+nothing was settled, or the question had no project background."""
 
 # Server-side tool loops pause after 10 steps; resuming more than this many times means something's wrong
 MAX_CONTINUATIONS = 5
@@ -69,10 +76,19 @@ class Route:
 
 
 @dataclass(frozen=True)
+class Memory:
+    """A decision Claude proposes to remember, from the MEMORY: block at the end of an answer."""
+    title: str
+    body: str
+    supersedes: str | None = None  # the number of the decision it replaces, like 0001
+
+
+@dataclass(frozen=True)
 class Answer:
     say: str  # at most two sentences, for speaking
-    text: str  # the full answer, in Markdown
+    text: str  # the full answer, in Markdown, without its MEMORY: block
     usage: dict[str, Any] = field(default_factory=lambda: {})
+    memory: Memory | None = None
 
 
 def dated(text: str, now: datetime) -> str:
@@ -132,6 +148,35 @@ def split_say(text: str) -> tuple[str, str]:
             return say, rest or say
     sentences = SENTENCE_END.split(plain(text))
     return " ".join(sentences[:2]), text.strip()
+
+
+MEMORY_LINE = re.compile(r"^\W*memory\W*:(.*)$", re.IGNORECASE)
+SUPERSEDES_LINE = re.compile(r"^\W*supersedes\W*:.*?(\d{1,4})", re.IGNORECASE)
+
+
+def split_memory(text: str) -> tuple[str, Memory | None]:
+    """The answer without its MEMORY: block, and the block. The block runs from its last MEMORY: line
+    to the end; one without a title or a body isn't a memory, and is left in the answer."""
+    lines = text.rstrip().splitlines()
+    for n in range(len(lines) - 1, -1, -1):
+        m = MEMORY_LINE.match(lines[n])
+        if not m:
+            continue
+        # Markdown emphasis around the title goes, but not a placeholder's brackets
+        title, rest = m.group(1).strip().strip("*_").strip(), lines[n + 1:]
+        supersedes = None
+        first = next((i for i, line in enumerate(rest) if line.strip()), None)
+        if first is not None and (s := SUPERSEDES_LINE.match(rest[first])):
+            supersedes = s.group(1).zfill(4)
+            rest = rest[first + 1:]
+        body = "\n".join(rest).strip()
+        if not title or not body:
+            return text, None
+        answer = "\n".join(lines[:n]).rstrip()
+        # A rule or heading put just before the block belongs to it
+        answer = re.sub(r"\n+(?:-{3,}|\*{3,}|#+[^\n]*)\s*$", "", answer).rstrip()
+        return answer, Memory(title, body, supersedes)
+    return text, None
 
 
 def finished_say(text: str) -> str | None:
@@ -258,6 +303,8 @@ class Claude:
         if not answer.strip():
             raise ClaudeError(f"Claude gave no answer (it stopped with {stop})")
         say, full = split_say(answer)
+        # An answer cut short may have half a block, so it's left as it is
+        full, memory = split_memory(full) if stop != "max_tokens" else (full, None)
         if stop == "max_tokens":
             full += "\n\n*(The answer was cut short.)*"
             log.warning("a %s answer was cut short at %d tokens", route.name, route.max_tokens,
@@ -266,4 +313,4 @@ class Claude:
         log.info("%s answer from %s in %.1f s: %d tokens in (%d from cache), %d out, %d search(es)", route.name,
                  stats["model"], seconds, tokens_in, usage["cache_read_tokens"], usage["output_tokens"], searches,
                  extra={"event": "reply", **stats})
-        return Answer(say, full, stats)
+        return Answer(say, full, stats, memory)

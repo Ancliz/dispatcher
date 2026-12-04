@@ -246,3 +246,31 @@ def test_outcome_and_job_error(tmp_path, caplog):
     assert (ok["result"], ok["say"]) == ("full answer", "short answer")
     assert bad["error"] == "cannot reach the Claude API"
     assert not any(r.exc_info for r in caplog.records if "failed" in r.getMessage())
+
+# The MEMORY: block
+
+@pytest.mark.parametrize("answer, text, memory", [
+    ("Use a cable.\n\nMEMORY: Run a cable to <HOST-1>\nThe radio link is weak, so a cable it is.",
+     "Use a cable.", claude.Memory("Run a cable to <HOST-1>", "The radio link is weak, so a cable it is.")),
+    ("Use a cable.\n\n---\n\n**MEMORY:** Cable it\n\nSupersedes: decision 0001\n\nWired beats mesh here.\nIt's cheap.",
+     "Use a cable.", claude.Memory("Cable it", "Wired beats mesh here.\nIt's cheap.", "0001")),
+    ("Use a cable.\n\nMEMORY: Supersedes: 3\nOnly a title.", "Use a cable.", claude.Memory("Supersedes: 3", "Only a title.")),
+    ("No block here.", "No block here.", None),
+    ("MEMORY: a title but no body", "MEMORY: a title but no body", None),
+    ("Text.\n\nMEMORY:\nNo title.", "Text.\n\nMEMORY:\nNo title.", None)
+])
+def test_split_memory(answer, text, memory):
+    assert claude.split_memory(answer) == (text, memory)
+
+
+def test_an_answer_carries_its_memory_but_not_in_its_text():
+    reply = "SAY: Run a cable.\n\nIt's the fix.\n\nMEMORY: Cable to the garage\nSupersedes: 2\nThe link is weak."
+    answer, _ = ask(QUICK, "q", message(text(reply)))
+    assert answer.text == "It's the fix."
+    assert answer.memory == claude.Memory("Cable to the garage", "The link is weak.", "0002")
+
+
+def test_a_cut_short_answer_keeps_no_memory():
+    reply = "SAY: Run a cable.\n\nIt's the fix.\n\nMEMORY: Cable to the gar"
+    answer, _ = ask(QUICK, "q", message(text(reply), stop="max_tokens"))
+    assert answer.memory is None and "MEMORY: Cable to the gar" in answer.text
