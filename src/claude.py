@@ -5,7 +5,7 @@ can be cached; anything that changes between requests goes after it.
 """
 
 import json, logging, os, re, time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -98,10 +98,19 @@ def dated(text: str, now: datetime) -> str:
     return f"It's {now:%A} {now.day} {now:%B %Y}, {hour}.\n\n{text}"
 
 
-def build(route: Route, text: str, background: str | None = None) -> dict[str, Any]:
+@dataclass(frozen=True)
+class Turn:
+    """An earlier exchange in the same thread, redacted, exactly as it was sent and answered."""
+    question: str
+    reply: str
+
+
+def build(route: Route, text: str, background: str | None = None, history: Sequence[Turn] = (),
+          earlier: str | None = None) -> dict[str, Any]:
     """The request sent to Claude. Every field is set here. `background`, if given, goes first in the
-    message with a cache breakpoint after it, so questions about the same project reuse it; only
-    `text` changes between them."""
+    conversation with a cache breakpoint after it, so questions about the same project reuse it.
+    `history` is the thread's last exchanges, sent as turns of the conversation with a cache
+    breakpoint after the latest reply, and `earlier` sums up the ones before them."""
     body: dict[str, Any] = {
         "model": route.model,
         "max_tokens": route.max_tokens,
@@ -110,11 +119,20 @@ def build(route: Route, text: str, background: str | None = None) -> dict[str, A
         "output_config": {"effort": route.effort},
         "messages": [{"role": "user", "content": text}]
     }
+    first: list[dict[str, Any]] = []
     if background:
-        body["messages"] = [{"role": "user", "content": [
-            {"type": "text", "text": background, "cache_control": {"type": "ephemeral"}},
-            {"type": "text", "text": text}
-        ]}]
+        first.append({"type": "text", "text": background, "cache_control": {"type": "ephemeral"}})
+    if history:
+        opening = f"{earlier}\n\n{history[0].question}" if earlier else history[0].question
+        messages: list[dict[str, Any]] = [{"role": "user", "content": [*first, {"type": "text", "text": opening}]}]
+        for n, turn in enumerate(history):
+            if n:
+                messages.append({"role": "user", "content": turn.question})
+            messages.append({"role": "assistant", "content": [{"type": "text", "text": turn.reply}]})
+        messages[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+        body["messages"] = [*messages, {"role": "user", "content": text}]
+    elif first:
+        body["messages"] = [{"role": "user", "content": [*first, {"type": "text", "text": text}]}]
     if route.search_uses > 0:
         body["tools"] = [{"type": route.search_tool(), "name": "web_search", "max_uses": route.search_uses}]
     if route.fallbacks and route.model in FALLBACK_MODELS:
@@ -232,11 +250,11 @@ class Claude:
         return Answer("Captured; nothing was sent.", f"Captured to {path}; nothing was sent to Claude.")
 
     async def ask(self, route: Route, text: str, on_say: Callable[[str], object] | None = None,
-                  background: str | None = None) -> Answer:
+                  background: str | None = None, history: Sequence[Turn] = (), earlier: str | None = None) -> Answer:
         """Ask Claude. `text` and `background` must already be redacted. Raises ClaudeError if there's no
         usable answer. `on_say`, if given, gets the SAY: line as soon as it's written, while the rest is
-        still coming. `background` is cached context that goes before `text` (see build())."""
-        body = build(route, text, background)
+        still coming. `background`, `history` and `earlier` go before `text` (see build())."""
+        body = build(route, text, background, history, earlier)
         log.info("sending %s", json.dumps(body, ensure_ascii=False), extra={"event": "request", "kind": route.name,
                                                                               "model": route.model})
         if self.mode == "capture":

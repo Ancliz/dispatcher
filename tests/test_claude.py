@@ -274,3 +274,19 @@ def test_a_cut_short_answer_keeps_no_memory():
     reply = "SAY: Run a cable.\n\nIt's the fix.\n\nMEMORY: Cable to the gar"
     answer, _ = ask(QUICK, "q", message(text(reply), stop="max_tokens"))
     assert answer.memory is None and "MEMORY: Cable to the gar" in answer.text
+
+# Follow-ups
+
+def test_history_goes_as_turns_with_a_cache_breakpoint_after_the_last_reply():
+    history = [claude.Turn("q1", "SAY: a1\n\nmore 1"), claude.Turn("q2", "SAY: a2\n\nmore 2")]
+    body = claude.build(QUICK, "q3", background="bg", history=history, earlier="Earlier: q0")
+    assert body["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "bg", "cache_control": {"type": "ephemeral"}},
+                                     {"type": "text", "text": "Earlier: q0\n\nq1"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "SAY: a1\n\nmore 1"}]},
+        {"role": "user", "content": "q2"},
+        {"role": "assistant", "content": [{"type": "text", "text": "SAY: a2\n\nmore 2", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "q3"}
+    ]
+    plain = claude.build(QUICK, "q2", history=[claude.Turn("q1", "a1")])["messages"]
+    assert plain[0] == {"role": "user", "content": [{"type": "text", "text": "q1"}]} and plain[-1] == {"role": "user", "content": "q2"}
