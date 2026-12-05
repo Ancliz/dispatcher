@@ -180,16 +180,19 @@ def test_a_conversation_log_s_architecture_was_approved_so_only_names_are_refuse
 
 # Conversation logs
 
-def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path):
+def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversation(store, tmp_path):
     at = lambda h, m: datetime(2026, 12, 5, h, m)
     first = store.write_exchange(at(9, 5), 31, None, "what is  elliptic\ncurve cryptography", "A way to sign data.",
                                  "## Elliptic curves\n\nSmall keys.\n\nMostly safe.")
     store.write_exchange(at(9, 6), 31, None, "is it safe", "Mostly.", "Mostly.")
-    store.write_exchange(at(9, 30), 35, "homelab", "should backups move", "Yes, to <HOST-1>.", "Yes.",
-                         proposed="homelab/0003-move-backups.md")
+    project = store.write_exchange(at(9, 30), 35, "homelab", "should backups move", "Yes, to <HOST-1>.", "Yes.",
+                                   proposed="0003-move-backups.md")
+    store.write_exchange(at(9, 31), 35, "homelab", "when", "Tonight.", "")
     store.write_exchange(at(9, 40), 31, None, "back to curves", "Sure.", "")
+    gone = store.write_exchange(at(9, 50), 36, "renamed", "still there?", "Yes.", "")
     later = store.write_exchange(datetime(2026, 12, 6, 0, 1), 31, None, "one more", "Fine.", "")
-    assert first == "conversations/2026-12-05.md" and later == "conversations/2026-12-06.md"
+    assert (first, project, gone, later) == ("conversations/2026-12-05.md", "homelab/conversations/2026-12-05.md",
+                                             "conversations/2026-12-05.md", "conversations/2026-12-06.md")
     assert (tmp_path / "notes" / first).read_text() == """\
 # Conversations, Saturday 5 December 2026
 
@@ -210,7 +213,19 @@ def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path
 
 **Claude:** Mostly.
 
-## 09:30 · conversation 35 · [homelab](../homelab/state.md)
+**You, 09:40:** back to curves
+
+**Claude:** Sure.
+
+## 09:50 · conversation 36
+
+**You:** still there?
+
+**Claude:** Yes."""
+    assert (tmp_path / "notes" / project).read_text() == """\
+# Homelab conversations, Saturday 5 December 2026
+
+## 09:30 · conversation 35
 
 **You:** should backups move
 
@@ -219,14 +234,13 @@ def test_exchanges_go_in_the_day_s_file_under_their_conversation(store, tmp_path
 > [!quote]- Full answer
 > Yes.
 
-Proposed [decision 0003](../homelab/decisions/0003-move-backups.md), for review.
+Proposed [decision 0003](../decisions/0003-move-backups.md), for review.
 
-## 09:40 · conversation 31
+**You, 09:31:** when
 
-**You:** back to curves
-
-**Claude:** Sure."""
+**Claude:** Tonight."""
     assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n")
+    assert store.projects() == ["garden", "homelab"]  # the log folders aren't projects
 
 
 def test_a_conversation_log_needs_the_notes_repo(tmp_path):
@@ -363,7 +377,6 @@ def test_mentions_of_decisions_become_links():
         "Keeps [decision 0001](0001-water-early.md) and [Decision 2](0002-beans.md), not decision 0009.")
     linked = "See [decision 0001](0001-water-early.md)."
     assert notes.link_decisions(linked, names) == linked
-
 
 # Making projects
 

@@ -123,7 +123,8 @@ class Dispatcher:
         try:
             out = gw.redact(BRIEF_SEPARATOR.join(part.replace("\x00", "") for part in (question, answer.say, answer.text)))
             question, say, text = out.text.split(BRIEF_SEPARATOR)
-            self.notes.write_exchange(datetime.now(), job["thread"], job["project"], question, say, text, proposed)
+            self.notes.write_exchange(datetime.now(), job["thread"], job["project"], question, say, text,
+                                     proposed.split("/", 1)[1] if proposed else None)
         except (notes.NotesError, gateway.GatewayError) as err:
             log.warning("couldn't log job %d's exchange: %s", job_id, err,
                         extra={"event": "conversation_log_failed", "job": job_id, "reason": str(err)})

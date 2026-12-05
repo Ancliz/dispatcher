@@ -245,9 +245,10 @@ otherwise.
 
 A separate git repo, `memory/` beside this project by default, holds what Claude should know about each project:
 
-    <project>/state.md                   where the project stands now
-    <project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
-    conversations/YYYY-MM-DD.md          what was asked and answered each day
+    <project>/state.md                       where the project stands now
+    <project>/decisions/NNNN-slug.md         one decision each, with YAML frontmatter
+    <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day
+    conversations/YYYY-MM-DD.md              the same for questions in no project
 
 A project is a top-level folder with a `state.md` or a `decisions` folder, so other folders, such as
 Obsidian's attachments, are left alone.
@@ -323,10 +324,10 @@ gitignored. To read it on the phone, sync it with git or Syncthing rather than O
 
 ### Conversation logs
 
-Every question Claude answers, in a project or not, is added to the day's file in
-`conversations/`. The exchanges of one conversation (a thread, so including follow-ups) go under
-one heading with its time, number and project; a later question in an earlier conversation gets a
-new heading. Each exchange is the question and Claude's spoken line, with the full answer folded
+Every question Claude answers is added to the day's log: in the project's own `conversations/`
+folder, or the top-level `conversations/` for a question in no project (or whose project has since
+been renamed). The exchanges of one conversation (a thread, so including follow-ups) go under one
+heading with its time and number; a later question in an earlier conversation gets a new heading. Each exchange is the question and Claude's spoken line, with the full answer folded
 away in an Obsidian callout. Like the rest of the notes it's redacted, so it shows placeholders;
 `restore` puts the names back for reading. The commit hook still refuses a real name in a log, but
 doesn't warn about architecture terms there, since each was approved when it was sent. Only

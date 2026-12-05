@@ -2,7 +2,8 @@
 
     <project>/state.md                   where the project stands now
     <project>/decisions/NNNN-slug.md     one decision each, with YAML frontmatter
-    conversations/YYYY-MM-DD.md          what was asked and answered each day
+    <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day
+    conversations/YYYY-MM-DD.md          the same for questions in no project
 
 A project is a top-level folder with a state.md or a decisions folder, so other folders (Obsidian's
 attachments, say) are left alone.
@@ -58,9 +59,10 @@ README = """\
 
 What Claude should know about each project. Only redacted text goes here: placeholders such as <HOST-1> stand for real names, which never leave the machine. The pre-commit hook refuses a commit that has a real name in it, and warns about architecture terms.
 
-    <project>/state.md                   where the project stands now
-    <project>/decisions/NNNN-slug.md     one decision each
-    conversations/YYYY-MM-DD.md          what was asked and answered each day, written by the dispatcher
+    <project>/state.md                       where the project stands now
+    <project>/decisions/NNNN-slug.md         one decision each
+    <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day, written by the dispatcher
+    conversations/YYYY-MM-DD.md              the same for questions in no project
 
 A project is any top-level folder with a state.md or a decisions folder.
 
@@ -91,7 +93,8 @@ CLOSE = 0.6
 # The most projects to ask about when a question is ambiguous
 MOST_CANDIDATES = 3
 
-# The folder the day's conversations are written to, one file a day
+# The folder the day's conversations are written to, one file a day: in the project's folder, or at
+# the top for questions in no project
 CONVERSATIONS = "conversations"
 # A conversation's heading in a day's file, which gives its thread
 CONVERSATION_HEADING = re.compile(r"^## \d\d:\d\d · conversation (\d+)", re.MULTILINE)
@@ -429,27 +432,32 @@ class Notes:
 
     def write_exchange(self, when: datetime, thread: int, project: str | None, question: str, say: str,
                        answer: str, proposed: str | None = None) -> str:
-        """Add a question and its answer to the day's conversation log, conversations/YYYY-MM-DD.md, and
-        return that path, relative to the notes repo. Exchanges in the same thread go under one
-        heading, while it's the last conversation of the day. All the text must be redacted; `say` is
-        the spoken line and `answer` the full answer, which is folded away unless it adds to the spoken
-        line. `proposed` is project/file of a decision the answer proposed. Raises NotesError."""
+        """Add a question and its answer to the day's conversation log, and return the log's path,
+        relative to the notes repo: <project>/conversations/YYYY-MM-DD.md for a question in a
+        project, or conversations/YYYY-MM-DD.md for one without (or whose project has gone).
+        Exchanges in the same thread go under one heading, while it's the log's last conversation.
+        All the text must be redacted; `say` is the spoken line and `answer` the full answer, which is
+        folded away unless it adds to the spoken line. `proposed` is the file name of a decision the
+        answer proposed in its project. Raises NotesError."""
         if not self.exists():
             raise NotesError(f"there's no notes repo at {self.root}")
-        name = f"{when:%Y-%m-%d}.md"
-        path = os.path.join(self.root, CONVERSATIONS, name)
+        if project is not None and project not in self.projects():
+            project = None
+        folder = f"{project}/{CONVERSATIONS}" if project else CONVERSATIONS
+        relative = f"{folder}/{when:%Y-%m-%d}.md"
+        path = os.path.join(self.root, *relative.split("/"))
         try:
             with open(path, encoding="utf-8") as f:
                 text = f.read()
         except FileNotFoundError:
-            text = f"# Conversations, {when:%A} {when.day} {when:%B %Y}"
+            title = " ".join(w.capitalize() for w in project.split("-")) + " conversations" if project else "Conversations"
+            text = f"# {title}, {when:%A} {when.day} {when:%B %Y}"
         except (OSError, UnicodeDecodeError) as err:
-            raise NotesError(f"cannot read {CONVERSATIONS}/{name}: {err}") from None
+            raise NotesError(f"cannot read {relative}: {err}") from None
         headings = CONVERSATION_HEADING.findall(text)
         parts: list[str] = []
         if not headings or int(headings[-1]) != thread:
-            where = f" · [{project}](../{project}/state.md)" if project else ""
-            parts.append(f"## {when:%H:%M} · conversation {thread}{where}")
+            parts.append(f"## {when:%H:%M} · conversation {thread}")
             parts.append(f"**You:** {one_line(question)}")
         else:
             parts.append(f"**You, {when:%H:%M}:** {one_line(question)}")
@@ -457,18 +465,17 @@ class Notes:
         if answer.strip() and one_line(answer) != one_line(say):
             folded = "\n".join(f"> {line}".rstrip() for line in answer.strip().splitlines())
             parts.append(f"> [!quote]- Full answer\n{folded}")
-        if proposed:
-            decision_project, decision = proposed.split("/", 1)
-            parts.append(f"Proposed [decision {decision[:4]}](../{decision_project}/decisions/{decision}), for review.")
+        if proposed and project:
+            parts.append(f"Proposed [decision {proposed[:4]}](../decisions/{proposed}), for review.")
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text + "\n\n" + "\n\n".join(parts))
         except OSError as err:
-            raise NotesError(f"cannot write {CONVERSATIONS}/{name}: {err.strerror}") from None
-        log.info("added an exchange to %s/%s", CONVERSATIONS, name,
-                 extra={"event": "conversation_logged", "file": name, "conversation": thread, "project": project})
-        return f"{CONVERSATIONS}/{name}"
+            raise NotesError(f"cannot write {relative}: {err.strerror}") from None
+        log.info("added an exchange to %s", relative,
+                 extra={"event": "conversation_logged", "file": relative, "conversation": thread, "project": project})
+        return relative
 
     def proposed(self) -> list[Decision]:
         """Every decision waiting for review, oldest first."""
