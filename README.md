@@ -171,6 +171,8 @@ Home Assistant only passes each command on and speaks the answer.
 | "Follow me" | Clears the override |
 | "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
 | "Create a project called {name}", "make a new {name} project" | Makes the project in the notes repo, with a `state.md` to start it, and puts new questions in it; a name with a real name in it is refused |
+| "Let's talk", "keep listening" | Turns conversation mode on: the satellite keeps listening after every reply (see [Conversation mode](#conversation-mode)) |
+| "That's all", "stop listening", "we're done" | Turns conversation mode off |
 | "The {project} one", "neither of them" | Answers "which project is that about?" |
 | "Claude, tell me more", "follow up with Claude, {question}" | Continues the last answer's conversation, in its project |
 
@@ -225,6 +227,25 @@ curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the loun
 
 `POST /override {"target": ...}` sets the override for anything else, with the same loose
 matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
+
+## Conversation mode
+
+While `input_boolean.claude_conversation` is on, you can keep talking without the wake word: each
+time the satellite you last spoke to finishes a reply, its own or Claude's, the dispatcher has it
+listen again (`assist_satellite.start_conversation`, opened with a tenth of a second of silence it
+serves at `/sounds/listening.wav`). Speaking to another satellite moves the listening there. "Let's
+talk" turns it on and "that's all" off, or flip the switch in Home Assistant; after
+`DISPATCH_TALK_MINUTES` (3) without anything said, or if a satellite can't be asked to listen, the
+dispatcher turns it off.
+
+It needs `DISPATCH_URL`, the address satellites reach the dispatcher at. A listen that hears
+nothing ends with the satellite's "pipeline ended" sound, so give the satellite a silent one, or it
+chirps every few seconds; for linux-voice-assistant, put a short silent file in its custom sounds
+and set `PIPELINE_ENDED_SOUND=/app/sounds/custom/<file>` in its `.env`.
+
+Between one listen and the next the microphone is closed for about a second (measured at 0.8 s from
+the call to the satellite streaming again, plus the moment it takes to notice the satellite has gone
+quiet), so the first word or two said in that time can be lost. The wake word still works then.
 
 ## Follow-ups
 

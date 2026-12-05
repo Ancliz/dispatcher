@@ -57,6 +57,26 @@ intents:
           - "(pick|choose|work out) <claude>'s project [automatically]"
         slots:
           project: "automatic"
+  # Conversation mode, which keeps the satellite listening after every reply
+  ClaudeTalk:
+    data:
+      - sentences:
+          - "let's (talk|chat|have a chat|have a conversation)"
+          - "(start|begin) [a] conversation [mode]"
+          - "conversation mode [on]"
+          - "keep listening"
+  ClaudeTalkEnd:
+    data:
+      - sentences:
+          - "that's all [for now]"
+          - "that (is|will be) all [for now]"
+          - "that'll be all [for now]"
+          - "(stop|end) [the] conversation [mode]"
+          - "stop listening"
+          - "we're (done|finished)"
+          - "that's enough"
+          - "conversation mode off"
+          - "turn off conversation mode"
   # "Project" is fixed in each, so everyday commands aren't caught
   ClaudeCreateProject:
     data:

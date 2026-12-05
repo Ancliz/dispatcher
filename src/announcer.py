@@ -11,7 +11,7 @@ from datetime import datetime
 
 from aiohttp import web
 
-import announce, homeassistant, jobs, notes
+import announce, homeassistant, jobs, notes, talk
 
 # Spoken when a job fails; the error itself is in the job, for reading
 FAILED = "Sorry, I couldn't get an answer to that."
@@ -81,6 +81,7 @@ class Announcer:
         self.followed: set[int] = set()  # jobs whose spoken line followed the acknowledgement, so not announced again
         self.satellites: dict[str, str] = {}  # assist satellite -> its state
         self.satellite_moved = asyncio.Event()
+        self.talk: talk.Talk | None = None  # conversation mode, once Home Assistant is set
 
     def start(self):
         """Load targets.yaml and follow Home Assistant, if HA_URL and HA_TOKEN are set."""
@@ -91,6 +92,12 @@ class Announcer:
         except announce.TargetsError:
             pass  # logged; announcing fails until targets.yaml is fixed, and it's read again then
         self.home = homeassistant.Client(self.args.ha_url, self.args.ha_token)
+        if self.args.url and self.args.talk_entity:
+            self.talk = talk.Talk(self.home, self.args.talk_entity, self.args.url.rstrip("/") + talk.CLIP_PATH,
+                                  self.args.talk_minutes, lambda: self.jobs.recall("last_satellite") if self.jobs else None,
+                                  self.satellites.get)
+        else:
+            log.info("conversation mode is off: set DISPATCH_URL so satellites can reach the dispatcher")
         self.watcher = asyncio.create_task(self.keep_watching(), name="watcher")
         self.lister = asyncio.create_task(self.keep_listing_projects(), name="projects")
 
@@ -355,14 +362,21 @@ class Announcer:
         else:
             log.debug("last spoken to %s again", satellite)
         self.jobs.remember("last_satellite", satellite)
+        if self.talk:
+            self.talk.heard(satellite)
 
     def changed(self, entity, state):
-        """A watched entity changed: the override or the project, set by voice or in Home Assistant, or a
-        satellite."""
+        """A watched entity changed: the override or the project, set by voice or in Home Assistant,
+        conversation mode's switch, or a satellite."""
         assert self.jobs is not None
         if entity.startswith("assist_satellite."):
             self.satellites[entity] = state
             self.satellite_moved.set()
+            if self.talk:
+                self.talk.changed(entity, state)
+            return
+        if self.talk and entity == self.talk.entity:
+            self.talk.changed(entity, state)
             return
         if state in ("unknown", "unavailable"):
             return
@@ -408,7 +422,8 @@ class Announcer:
             began = time.monotonic()
             reason = "the connection ended"
             try:
-                await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity, self.args.project_entity]),
+                await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity, self.args.project_entity,
+                                                                          *([self.talk.entity] if self.talk else [])]),
                                       self.changed)
             except homeassistant.HomeAssistantError as err:
                 reason = str(err)

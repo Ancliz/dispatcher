@@ -353,7 +353,7 @@ def args(tmp_path, url):
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
-        conversations=True)
+        conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3)
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):

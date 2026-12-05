@@ -11,7 +11,7 @@ from datetime import datetime
 
 from aiohttp import web
 
-import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, voice
+import announce, announcer, claude, gateway, homeassistant, jobs, logsetup, notes, talk, voice
 
 VERSION = "0.1.3"
 
@@ -707,6 +707,12 @@ def main():
     p.add_argument("--project-entity", default=env("DISPATCH_PROJECT_ENTITY", "input_select.claude_project"),
                    help="the input_select that sets the notes project new questions belong to; its options are the notes projects")
     p.add_argument("--notes", default=notes_dir, help="the notes repo")
+    p.add_argument("--url", default=env("DISPATCH_URL", ""),
+                   help="where satellites reach the dispatcher, e.g. http://192.168.1.20:11437; conversation mode needs it")
+    p.add_argument("--talk-entity", default=env("DISPATCH_TALK_ENTITY", "input_boolean.claude_conversation"),
+                   help="the input_boolean that turns conversation mode on and off")
+    p.add_argument("--talk-minutes", type=float, default=float(env("DISPATCH_TALK_MINUTES", "3")),
+                   help="minutes without anything said before conversation mode turns itself off")
     p.add_argument("--no-conversations", dest="conversations", action="store_false",
                    default=env("DISPATCH_CONVERSATIONS", "1").lower() not in ("0", "false", "no", "off"),
                    help="don't keep a daily log of what was asked and answered in the notes repo")
@@ -734,6 +740,11 @@ def main():
     app.router.add_post("/announce", dispatcher.announcer.announce_request)
     app.router.add_post("/override", dispatcher.announcer.override)
     app.router.add_post("/voice", dispatcher.voice.handle)
+    listening = talk.clip()
+
+    async def clip(request):
+        return web.Response(body=listening, content_type="audio/wav")
+    app.router.add_get(talk.CLIP_PATH, clip)
     app.on_startup.append(dispatcher.start)
     app.on_cleanup.append(dispatcher.stop)
     log.info("dispatcher %s listening on %s:%d", VERSION, args.host, args.port)

@@ -18,6 +18,14 @@ input_select:
     options:
       - Automatic
 
+input_boolean:
+  # Conversation mode: while it's on, the satellite keeps listening after every reply, so you can talk
+  # without the wake word. "Let's talk" turns it on and "that's all" off; the dispatcher turns it off
+  # after a few minutes without anything said
+  claude_conversation:
+    name: Conversation mode
+    icon: mdi:account-voice
+
 rest_command:
   dispatcher_voice:
     url: !secret dispatcher_voice_url
@@ -153,6 +161,20 @@ script:
         response_variable: result
 
 intent_script:
+  ClaudeTalk:
+    action:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.claude_conversation
+    speech:
+      text: "I'm listening, sir."
+  ClaudeTalkEnd:
+    action:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.claude_conversation
+    speech:
+      text: "Okay, sir."
   ClaudeAsk:
     action:
       - action: script.claude_voice
