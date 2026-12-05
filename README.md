@@ -134,7 +134,7 @@ It answers 404 for an unknown sink, 503 if announcing isn't set up or `targets.y
 
 ## Asking by voice
 
-[homeassistant/](homeassistant/) has the Home Assistant side: a package with the override dropdown,
+[homeassistant/config/](homeassistant/config/) has the Home Assistant side: a package with the override dropdown,
 one REST command, scripts and intent scripts, and the sentences. The dispatcher decides what to say;
 Home Assistant only passes each command on and speaks the answer.
 
@@ -142,7 +142,7 @@ Home Assistant only passes each command on and speaks the answer.
    ```yaml
    dispatcher_voice_url: http://<the dispatcher's host>:11437/voice
    ```
-2. Copy [homeassistant/packages/claude.yaml](homeassistant/packages/claude.yaml) to `packages/` in
+2. Copy [homeassistant/config/packages/claude.yaml](homeassistant/config/packages/claude.yaml) to `packages/` in
    Home Assistant's config folder, and load packages from `configuration.yaml` if you don't already:
    ```yaml
    homeassistant:
@@ -150,7 +150,7 @@ Home Assistant only passes each command on and speaks the answer.
    ```
    The package defines `input_select.claude_updates_to` and `input_select.claude_project`. If you
    made either in the UI, delete it first, or the YAML one gets a `_2` suffix.
-3. Copy [homeassistant/custom_sentences/en/claude.yaml](homeassistant/custom_sentences/en/claude.yaml)
+3. Copy [homeassistant/config/custom_sentences/en/claude.yaml](homeassistant/config/custom_sentences/en/claude.yaml)
    to `custom_sentences/en/` in the config folder.
 4. Restart Home Assistant.
 5. In Settings → Voice assistants, turn on **Prefer handling commands locally** for your assistant,

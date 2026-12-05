@@ -25,3 +25,6 @@ logs/
 # Keep shared VS Code settings, ignore personal ones
 .vscode/*
 !.vscode/settings.json
+
+# Other
+deploy.sh

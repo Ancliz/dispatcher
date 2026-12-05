@@ -11,7 +11,7 @@ the model's first choice is read: no tool is ever run, so nothing in the house c
 
 --instructions replaces your own part of the agent's instructions (everything before Home
 Assistant's "You ARE equipped" text) with the file's text, and the ask_claude tool always takes
-its descriptions from homeassistant/packages/claude.yaml, so both can be tried before Home
+its descriptions from homeassistant/config/packages/claude.yaml, so both can be tried before Home
 Assistant is changed. Run the candidate first and the real prompt last, so the primer is left
 primed with the prompt Home Assistant actually uses.
 
@@ -30,7 +30,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent / "ollama-primer"))
 from qwen35_prefix import system_prefix  # noqa: E402
 
-PACKAGE = HERE.parent / "homeassistant" / "packages" / "claude.yaml"
+PACKAGE = HERE.parent / "homeassistant" / "config" / "packages" / "claude.yaml"
 HA_TEXT = "You ARE equipped"  # where Home Assistant's own instructions start
 
 
