@@ -391,6 +391,7 @@ def test_a_finished_job_is_spoken_where_you_last_were(tmp_path):
         await until(lambda: d.announcer.ha_connected)
         await fake.wake("assist_satellite.den")
         await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.den")
+        await fake.change("assist_satellite.den", "idle")  # finished replying, or the answer waits for it
         job_id, _ = d.jobs.add("echo", "the answer")
         await until(lambda: d.jobs.get(job_id)["announced"])
         return fake.calls[-1], d.jobs.get(job_id)
@@ -644,6 +645,24 @@ def test_voice_says_on_it_then_the_spoken_line_once_the_satellite_has_finished(t
     assert (job["result"], job["sink"]) == ("The full answer.", "Study satellite")
     assert said == [("assist_satellite", "announce", {"entity_id": "assist_satellite.study",
                                                       "message": "Because of the seaward wind.", "preannounce": False})]
+
+
+def test_an_announced_answer_waits_for_the_satellite_to_finish_talking(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.study")
+        await fake.change("assist_satellite.study", "responding")  # the local model is still talking
+        job_id, _ = d.jobs.add("think", "why is the sky blue")  # not a voice follow-up, so announced
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        await asyncio.sleep(0.1)
+        while_replying = announcements(fake)
+        await fake.change("assist_satellite.study", "idle")
+        await until(lambda: d.jobs.get(job_id)["announced"])
+        return while_replying, [c[1] for c in announcements(fake)]
+
+    while_replying, said = run_dispatcher(tmp_path, body)
+    assert while_replying == [] and said == ["announce"]
 
 
 def test_voice_follows_up_a_failure_and_think_waits_for_the_whole_answer(tmp_path):

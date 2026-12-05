@@ -176,7 +176,7 @@ class Announcer:
 
     async def until_quiet(self):
         """Wait, up to QUIET_WAIT seconds, for the satellite last spoken to to finish what it's doing, so
-        a follow-up doesn't cut off its reply. Returns the seconds waited."""
+        an answer doesn't cut off its reply. Returns the seconds waited."""
         assert self.jobs is not None
         satellite = self.jobs.recall("last_satellite")
         loop = asyncio.get_running_loop()
@@ -184,7 +184,7 @@ class Announcer:
         while self.satellites.get(satellite or "") in BUSY:
             left = began + QUIET_WAIT - loop.time()
             if left <= 0:
-                log.warning("%s was still %s after %d s, so the follow-up goes ahead", satellite,
+                log.warning("%s was still %s after %d s, so the answer goes ahead", satellite,
                             self.satellites.get(satellite or ""), QUIET_WAIT,
                             extra={"event": "satellite_busy", "satellite": satellite})
                 break
@@ -212,7 +212,9 @@ class Announcer:
         self.jobs.announced(job_id, choice.sink.name)
 
     async def announce_job(self, job):
-        """Speak a finished job: its SAY: line (or result), or that it failed."""
+        """Speak a finished job: its SAY: line (or result), or that it failed. Like a follow-up, it waits
+        for the satellite last spoken to to finish what it's saying first, so it doesn't cut it off."""
+        await self.until_quiet()
         try:
             choice = await self.speak(spoken(job))
         except AnnounceError as err:
