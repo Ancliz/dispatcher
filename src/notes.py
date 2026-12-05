@@ -404,6 +404,29 @@ class Notes:
                  extra={"event": "memory_proposed", "project": project, "decision": name, "supersedes": replaced})
         return name
 
+    def create_project(self, name: str) -> tuple[str, bool]:
+        """Make a project from its name as said, with a state.md to start it off. Returns its folder
+        name, and False if it was already there. `name` must be redacted. Raises NotesError if the name
+        has no letters or digits, or the folder can't be made."""
+        folder = project_folder(name)
+        if folder is None:
+            raise NotesError("a project name needs letters or digits")
+        if not self.exists():
+            raise NotesError(f"there's no notes repo at {self.root}")
+        if folder in self.projects():
+            return folder, False
+        title = " ".join(w.capitalize() for w in folder.split("-"))
+        try:
+            os.makedirs(os.path.join(self.projects_dir, folder), exist_ok=True)
+            with open(os.path.join(self.projects_dir, folder, "state.md"), "x", encoding="utf-8") as f:
+                f.write(f"# {title}\n\nWhat this project is, and where it stands now.")
+        except FileExistsError:
+            return folder, False
+        except OSError as err:
+            raise NotesError(f"cannot make the project {folder}: {err.strerror}") from None
+        log.info("made the project %s", folder, extra={"event": "project_made", "project": folder})
+        return folder, True
+
     def write_exchange(self, when: datetime, thread: int, project: str | None, question: str, say: str,
                        answer: str, proposed: str | None = None) -> str:
         """Add a question and its answer to the day's conversation log, conversations/YYYY-MM-DD.md, and
@@ -531,6 +554,13 @@ def conversation_log(path: str) -> bool:
     """Whether `path`, relative to the notes repo or not, is a day's conversation log."""
     parts = re.split(r"[/\\]", os.path.normpath(path))
     return len(parts) >= 2 and parts[-2] == CONVERSATIONS
+
+
+def project_folder(name: str) -> str | None:
+    """The folder for a project called `name`: its words in lower case, joined with "-". None if it
+    has no letters or digits."""
+    folder = "-".join(re.findall(r"[a-z0-9]+", name.lower()))
+    return folder if PROJECT_NAME.fullmatch(folder) else None
 
 
 def one_line(text: str) -> str:

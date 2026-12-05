@@ -363,3 +363,16 @@ def test_mentions_of_decisions_become_links():
         "Keeps [decision 0001](0001-water-early.md) and [Decision 2](0002-beans.md), not decision 0009.")
     linked = "See [decision 0001](0001-water-early.md)."
     assert notes.link_decisions(linked, names) == linked
+
+
+# Making projects
+
+def test_a_project_is_made_from_its_name_as_said(store, tmp_path):
+    assert notes.project_folder("O-Lama Server") == "o-lama-server" and notes.project_folder(" !? ") is None
+    assert store.create_project("Ollama setup") == ("ollama-setup", True)
+    assert (tmp_path / "notes" / "ollama-setup" / "state.md").read_text() == "# Ollama Setup\n\nWhat this project is, and where it stands now."
+    assert "ollama-setup" in store.projects()
+    assert store.create_project("homelab") == ("homelab", False)
+    assert (tmp_path / "notes" / "homelab" / "state.md").read_text() == "Backups go to <HOST-1> nightly.\n"  # left alone
+    with pytest.raises(notes.NotesError, match="letters or digits"):
+        store.create_project("?!")

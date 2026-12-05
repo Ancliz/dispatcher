@@ -157,7 +157,8 @@ Home Assistant only passes each command on and speaks the answer.
    so these sentences match before the language model sees them. To let the language model hand
    questions to Claude by itself, expose `script.ask_claude` and `script.claude_answer` on the
    Expose tab, and see [Without saying "ask Claude"](#without-saying-ask-claude). Expose
-   `script.claude_pick_project` too, so a bare project name answers "which project is that about?".
+   `script.claude_pick_project` too, so a bare project name answers "which project is that about?", and
+   `script.claude_create_project`, so it can make a project when you ask in your own words.
 
 | Say | Does |
 | --- | --- |
@@ -169,6 +170,7 @@ Home Assistant only passes each command on and speaks the answer.
 | "Send updates to {sink or room}" | Sets the override; "the" in front is fine |
 | "Follow me" | Clears the override |
 | "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
+| "Create a project called {name}", "make a new {name} project" | Makes the project in the notes repo, with a `state.md` to start it, and puts new questions in it; a name with a real name in it is refused |
 | "The {project} one", "neither of them" | Answers "which project is that about?" |
 | "Claude, tell me more", "follow up with Claude, {question}" | Continues the last answer's conversation, in its project |
 
@@ -197,6 +199,7 @@ Everything else goes to Claude: call script__ask_claude with exactly what the us
 If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
 For example, all of these go to Claude: "why does my container keep restarting", "should I water the garden today", "what's the network project up to", "remind me what we decided about the shed", "which one would you use", "tell me a joke".
 Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said.
+To create, make or start a project (a folder in Claude's memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
 ```
 
 Take out any line telling it to answer general questions or tell jokes itself. Each line is

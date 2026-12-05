@@ -57,6 +57,13 @@ intents:
           - "(pick|choose|work out) <claude>'s project [automatically]"
         slots:
           project: "automatic"
+  # "Project" is fixed in each, so everyday commands aren't caught
+  ClaudeCreateProject:
+    data:
+      - sentences:
+          - "(create|make|start|add) [a|the] [new] [<claude>] project (called|named) {project}"
+          - "(create|make|start|add) [a|the] new {project} project"
+          - "(create|make|start|add) [a|the] new project for <claude> (called|named) {project}"
   # A follow-up to Claude's last answer, in the same conversation. Claude's name is needed: a bare
   # "tell me more" would also catch follow-ups meant for the local language model
   ClaudeMore:

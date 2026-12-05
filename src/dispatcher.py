@@ -52,7 +52,7 @@ class Dispatcher:
         self.last_learned: float | None = None  # Unix time of the last successful learn, for metrics
         self.notes = notes.Notes(args.notes, os.path.join(args.data, "notes.db"))
         self.announcer = announcer.Announcer(args, self.notes.projects)
-        self.voice = voice.Voice(self.announcer, self.project_for)
+        self.voice = voice.Voice(self.announcer, self.project_for, self.create_project)
 
     def ready_gateway(self):
         """The gateway with its term list up to date. Raises GatewayError when it can't run, so nothing
@@ -168,6 +168,30 @@ class Dispatcher:
                         extra={"event": "memory_failed", "job": job_id, "reason": str(err)})
             return None
         return f"{project}/{name}"
+
+    async def create_project(self, name):
+        """Make a notes project called `name`, as said, and put new questions in it. Returns
+        (outcome, folder): made, exists, named (it has a real name in it, which can't go in the notes),
+        unnamed (no letters or digits) or failed, and the project's folder where there is one."""
+        try:
+            if self.ready_gateway().redact(name, save=False).replaced:
+                log.info("not making a project with a real name in it", extra={"event": "project_named"})
+                return "named", None
+            folder, made = self.notes.create_project(name)
+        except gateway.GatewayError:
+            return "failed", None
+        except notes.NotesError as err:
+            if notes.project_folder(name) is None:
+                return "unnamed", None
+            log.warning("couldn't make a project: %s", err, extra={"event": "project_failed", "reason": str(err)})
+            return "failed", None
+        await self.announcer.set_project_options()
+        try:
+            await self.announcer.choose_project(folder)
+        except announcer.AnnounceError as err:
+            log.warning("made the project %s but couldn't switch to it: %s", folder, err,
+                        extra={"event": "project_not_chosen", "project": folder, "reason": str(err)})
+        return ("made" if made else "exists"), folder
 
     def project_for(self, text):
         """Which project a new question goes in, as a notes.Inference: the one chosen in the dropdown,

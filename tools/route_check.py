@@ -16,7 +16,8 @@ Assistant is changed. Run the candidate first and the real prompt last, so the p
 primed with the prompt Home Assistant actually uses.
 
 The cases file is a list of {say, route}, where route is claude (handed to Claude), answer
-(Claude's last answer repeated), house (any other tool) or local (no tool), or a list of those, and an optional before: [question, reply, ...]
+(Claude's last answer repeated), create (a new project), house (any other tool) or local (no tool),
+or a list of those, and an optional before: [question, reply, ...]
 for the conversation so far.
 """
 
@@ -43,11 +44,13 @@ def split_prefix(prefix):
 
 
 def with_package(tools):
-    """The tools with ask_claude's descriptions taken from the package."""
+    """The tools with ask_claude's descriptions taken from the package, and the package's
+    claude_create_project added if Home Assistant doesn't offer it yet."""
     class Loader(yaml.SafeLoader):
         pass
     Loader.add_constructor("!secret", lambda loader, node: None)  # Home Assistant's tag, not needed here
-    script = yaml.load(PACKAGE.read_text(), Loader)["script"]["ask_claude"]
+    scripts = yaml.load(PACKAGE.read_text(), Loader)["script"]
+    script = scripts["ask_claude"]
     for tool in tools:
         f = tool["function"]
         if f["name"] == "script__ask_claude":
@@ -56,6 +59,15 @@ def with_package(tools):
             for name, field in script["fields"].items():
                 if name in props:
                     props[name]["description"] = field["description"]
+    if not any(t["function"]["name"] == "script__claude_create_project" for t in tools):
+        create = scripts["claude_create_project"]
+        # As Home Assistant describes a script with fields; it goes with the other scripts
+        tool = {"type": "function", "function": {
+            "name": "script__claude_create_project", "description": " ".join(create["description"].split()),
+            "parameters": {"type": "object", "required": list(create["fields"]),
+                           "properties": {n: {"type": "string", "description": f["description"]} for n, f in create["fields"].items()}}}}
+        at = next((i for i, t in enumerate(tools) if t["function"]["name"] == "script__claude_pick_project"), len(tools))
+        tools.insert(at + 1, tool)
     return tools
 
 
@@ -73,6 +85,8 @@ def route_of(message, names):
         return "claude", call
     if name == "script__claude_answer":
         return "answer", call
+    if name in ("script__claude_create_project", "intent_script__ClaudeCreateProject"):
+        return "create", call
     return "house", call
 
 

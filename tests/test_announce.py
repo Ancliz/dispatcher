@@ -1021,3 +1021,27 @@ def test_each_answer_is_added_to_the_day_s_conversation_log(tmp_path):
     assert len(logs) == 1 and logs[0][0] == f"{time.strftime('%Y-%m-%d')}.md"
     assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue\n\n**Claude:** " in logs[0][1]
     assert "Robin" not in logs[0][1] and "not logged" not in logs[0][1] and "Robin" in placeholders
+
+# Making projects by voice
+
+def test_a_project_made_by_voice_is_listed_and_chosen(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        made = await say(d, action="create", target="a new Ollama project")
+        options = [c[2]["options"] for c in fake.calls if c[2]["entity_id"] == "input_select.claude_project" and "options" in c[2]][-1]
+        await until(lambda: d.announcer.project_choice() == "ollama")
+        again = await say(d, action="create", target="ollama")
+        named = await say(d, action="create", target="Robin's stuff")
+        empty = await say(d, action="create", target="  ")
+        return made, options, again, named, empty
+
+    made, options, again, named, empty = run_dispatcher(tmp_path, body)
+    assert made == "Okay, I've made the ollama project, and Claude's questions will go in it."
+    assert options == ["Automatic", "No project", "homelab", "ollama"]
+    assert again == "There's already a project called ollama, so Claude's questions will go in that."
+    assert named == "That name has a real name in it, which can't go in Claude's notes. Try another."
+    assert empty == "What should the new project be called?"
+    assert not (tmp_path / "notes" / "robin-s-stuff").exists()

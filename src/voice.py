@@ -66,10 +66,14 @@ class Pending:
 
 
 class Voice:
-    def __init__(self, announcer: Announcer, project_for=lambda text: notes.Inference(None, "none chosen")):
-        """`project_for` says which notes project a new question goes in (a notes.Inference)."""
+    def __init__(self, announcer: Announcer, project_for=lambda text: notes.Inference(None, "none chosen"),
+                 create_project=None):
+        """`project_for` says which notes project a new question goes in (a notes.Inference).
+        `create_project(name)` makes one and puts new questions in it, and is awaited for (outcome,
+        folder), as Dispatcher.create_project describes."""
         self.announcer = announcer
         self.project_for = project_for
+        self.create_project = create_project
         self.pending: Pending | None = None
         self.jobs: jobs.Jobs | None = None  # set once the job store exists
 
@@ -79,13 +83,14 @@ class Voice:
         {"action": "ask", "request": ..., "think": false}, "latest", "approve", "cancel",
         {"action": "updates", "target": ...}, "follow", {"action": "project", "target": ...}, where
         the target is a project, "automatic" or "no project", and {"action": "pick", "target": ...},
-        the answer to "which project is that about?", and {"action": "more", "request": ...}, a
-        follow-up to the last answer ("tell me more" without a request)."""
+        the answer to "which project is that about?", {"action": "more", "request": ...}, a
+        follow-up to the last answer ("tell me more" without a request), and {"action": "create",
+        "target": ...}, a new project to make and put questions in."""
         body = await json_body(request)
         action = body.get("action") if body else None
         handlers = {"ask": self.ask, "latest": self.latest, "approve": self.approve,
                     "cancel": self.cancel, "updates": self.updates, "follow": self.follow, "project": self.project,
-                    "pick": self.pick, "more": self.more}
+                    "pick": self.pick, "more": self.more, "create": self.create}
         if action not in handlers:
             return web.json_response({"error": f"'action' must be one of {', '.join(handlers)}"}, status=400)
         assert body is not None
@@ -243,6 +248,20 @@ class Voice:
         if option == NO_PROJECT:
             return "Okay, Claude's questions won't go in a project."
         return f"Okay, Claude's questions will go in {option}."
+
+    async def create(self, body):
+        target = body.get("target")
+        name = re.sub(r"^\s*((a|an|the|new)\s+)+|\s+project\s*$", "", target.strip(), flags=re.IGNORECASE) if isinstance(target, str) else ""
+        if not name.strip():
+            return "What should the new project be called?"
+        if self.create_project is None:
+            return "Sorry, I can't make projects here."
+        outcome, folder = await self.create_project(name.strip())
+        said = folder.replace("-", " ") if folder else name.strip()
+        return {"made": f"Okay, I've made the {said} project, and Claude's questions will go in it.",
+                "exists": f"There's already a project called {said}, so Claude's questions will go in that.",
+                "named": "That name has a real name in it, which can't go in Claude's notes. Try another.",
+                "unnamed": "A project name needs letters or numbers in it."}.get(outcome, "Sorry, I couldn't make that project.")
 
     def newest(self, *statuses):
         """The id of the newest job with one of `statuses`. Raises jobs.NotFound if there's none."""
