@@ -32,8 +32,8 @@ HA_TEXT = "You ARE equipped"  # where Home Assistant's own instructions start
 
 
 def with_package(tools):
-    """The tools with ask_claude's descriptions taken from the package, and the package's
-    claude_create_project added if Home Assistant doesn't offer it yet."""
+    """The tools with ask_claude's and claude_answer's descriptions taken from the package, and the
+    package's claude_create_project added if Home Assistant doesn't offer it yet."""
     class Loader(yaml.SafeLoader):
         pass
     Loader.add_constructor("!secret", lambda loader, node: None)  # Home Assistant's tag, not needed here
@@ -47,6 +47,8 @@ def with_package(tools):
             for name, field in script["fields"].items():
                 if name in props:
                     props[name]["description"] = field["description"]
+        elif f["name"] == "script__claude_answer":
+            f["description"] = " ".join(scripts["claude_answer"]["description"].split())
     if not any(t["function"]["name"] == "script__claude_create_project" for t in tools):
         create = scripts["claude_create_project"]
         # As Home Assistant describes a script with fields; it goes with the other scripts
@@ -87,7 +89,7 @@ def main():
     p.add_argument("--think", action="store_true", help="let the model think first")
     p.add_argument("--temperature", type=float, help="sampling temperature, if not the model's own")
     p.add_argument("--reply", action="store_true",
-                   help="when it hands a request to Claude, send back the acknowledgement and show what it says next")
+                   help="when it hands a request to Claude, send back the acknowledgement and show what it says or calls next")
     p.add_argument("--result", default='{"speech": "Will do, sir."}', help="the result ask_claude gives back, as JSON")
     p.add_argument("--repeat", type=int, default=1, help="run each case this many times, since replies are sampled")
     args = p.parse_args()
@@ -100,7 +102,7 @@ def main():
         tools = with_package(tools)
 
     cases = [case for case in yaml.safe_load(Path(args.cases).read_text()) for _ in range(args.repeat)]
-    wrong = 0
+    wrong = replies = called = 0
     for case in cases:
         messages = [{"role": "system", "content": system}]
         before = case.get("before") or []
@@ -124,14 +126,24 @@ def main():
             request = urllib.request.Request(args.ollama + "/api/chat", json.dumps({**body, "messages": messages}).encode(),
                                              {"Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=180) as r:
-                after = " ".join(json.load(r)["message"].get("content", "").split())
-            call += f"\n      then said ({len(after.split())} words): {after[:160]}"
+                next_message = json.load(r)["message"]
+            replies += 1
+            if next_message.get("tool_calls"):
+                # It should only say the acknowledgement, not fetch or look anything up
+                called += 1
+                f = next_message["tool_calls"][0]["function"]
+                call += f"\n      REPLY then called {f['name']} {json.dumps(f.get('arguments', {}))}"
+            else:
+                after = " ".join(next_message.get("content", "").split())
+                call += f"\n      then said ({len(after.split())} words): {after[:160]}"
         expected = case["route"] if isinstance(case["route"], list) else [case["route"]]
         ok = route in expected
         wrong += not ok
         said = call or " ".join(reply["message"].get("content", "").split())[:90]
         print(f"{'ok  ' if ok else 'WRONG'} {seconds:5.1f}s {route:6} {case['say'][:48]:48} {said}", flush=True)
     print(f"\n{len(cases) - wrong} of {len(cases)} routed as expected")
+    if replies:
+        print(f"{called} of {replies} replies after asking Claude called another tool")
 
 
 if __name__ == "__main__":
