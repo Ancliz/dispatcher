@@ -1,19 +1,19 @@
 """Checks which way the local model routes sentences: to Claude, to the house, or answered itself.
 
-It rebuilds Home Assistant's chat request from the system turn ollama-primer last saw, so the
-model sees exactly what it sees in use, and sends each sentence to Ollama through the primer. Only
-the model's first choice is read: no tool is ever run, so nothing in the house changes.
+It rebuilds Home Assistant's chat request from the instructions and tools ollama-primer last saw,
+so the model sees exactly what it sees in use, and sends each sentence through the primer. Only the
+model's first choice is read: no tool is ever run, so nothing in the house changes.
 
-    docker exec ollama-primer cat /data/last_prefix.json > /tmp/prefix.json
-    python tools/route_check.py /tmp/prefix.json data/private/routes.yaml
-    python tools/route_check.py /tmp/prefix.json data/private/routes.yaml \\
+    docker exec ollama-primer cat /data/last_request.json > /tmp/request.json
+    python tools/route_check.py /tmp/request.json data/private/routes.yaml
+    python tools/route_check.py /tmp/request.json data/private/routes.yaml \\
         --instructions data/private/instructions.md
 
 --instructions replaces your own part of the agent's instructions (everything before Home
 Assistant's "You ARE equipped" text) with the file's text, and the ask_claude tool always takes
 its descriptions from homeassistant/config/packages/claude.yaml, so both can be tried before Home
-Assistant is changed. Run the candidate first and the real prompt last, so the primer is left
-primed with the prompt Home Assistant actually uses.
+Assistant is changed. Run the candidate first and the real prompt last, so the model's cache and the
+primer's last_request.json are left holding the prompt Home Assistant actually uses.
 
 The cases file is a list of {say, route}, where route is claude (handed to Claude), answer
 (Claude's last answer repeated), create (a new project), house (any other tool) or local (no tool),
@@ -21,26 +21,14 @@ or a list of those, and an optional before: [question, reply, ...]
 for the conversation so far.
 """
 
-import argparse, json, sys, time, urllib.request
+import argparse, json, time, urllib.request
 from pathlib import Path
 
 import yaml
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent.parent / "ollama-primer"))
-from qwen35_prefix import system_prefix  # noqa: E402
-
 PACKAGE = HERE.parent / "homeassistant" / "config" / "packages" / "claude.yaml"
 HA_TEXT = "You ARE equipped"  # where Home Assistant's own instructions start
-
-
-def split_prefix(prefix):
-    """The tools and system message a rendered system turn was made from."""
-    head, rest = prefix.split("<tools>\n", 1)
-    listing, rest = rest.split("\n</tools>", 1)
-    tools = [json.loads(line) for line in listing.split("\n")]
-    system = rest.split("</IMPORTANT>\n\n", 1)[1].removesuffix("<|im_end|>\n")
-    return tools, system
 
 
 def with_package(tools):
@@ -92,10 +80,10 @@ def route_of(message, names):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("prefix", help="the primer's last_prefix.json")
+    p.add_argument("request", help="the primer's last_request.json")
     p.add_argument("cases", help="YAML list of sentences and the route each should take")
     p.add_argument("--instructions", help="your part of the agent's instructions, to try in place of the current one")
-    p.add_argument("--ollama", default="http://127.0.0.1:11435", help="Ollama, or the primer in front of it")
+    p.add_argument("--ollama", default="http://127.0.0.1:11435", help="the primer, or another Ollama API")
     p.add_argument("--think", action="store_true", help="let the model think first")
     p.add_argument("--temperature", type=float, help="sampling temperature, if not the model's own")
     p.add_argument("--reply", action="store_true",
@@ -104,10 +92,8 @@ def main():
     p.add_argument("--repeat", type=int, default=1, help="run each case this many times, since replies are sampled")
     args = p.parse_args()
 
-    saved = json.loads(Path(args.prefix).read_text())
-    tools, system = split_prefix(saved["prefix"])
-    if system_prefix([{"role": "system", "content": system}], tools) != saved["prefix"]:
-        sys.exit("The system turn couldn't be rebuilt exactly; check qwen35_prefix matches Ollama.")
+    saved = json.loads(Path(args.request).read_text())
+    tools, system = saved["tools"], saved["system"]
     if args.instructions:
         new = Path(args.instructions).read_text().strip()
         system = new + "\n" + system[system.index(HA_TEXT):]
@@ -124,8 +110,6 @@ def main():
         body = {"model": saved["model"], "messages": messages, "tools": tools, "stream": False,
                 "think": args.think, "options": {**(saved.get("options") or {}),
                 **({} if args.temperature is None else {"temperature": args.temperature})}}
-        if saved.get("keep_alive") is not None:
-            body["keep_alive"] = saved["keep_alive"]
         start = time.perf_counter()
         request = urllib.request.Request(args.ollama + "/api/chat", json.dumps(body).encode(),
                                          {"Content-Type": "application/json"})
