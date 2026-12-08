@@ -217,7 +217,11 @@ expected; the misses were easy questions it answered itself. At temperature 0.2 
 missing only the weather, where it offers to ask Claude instead.
 
 `POST /voice` is what the scripts call. It always answers 200 with `{"speech": ...}`, because
-Home Assistant's REST command can't read the body of an error answer:
+Home Assistant's REST command can't read the body of an error answer. Once a question is queued it
+adds a `note`, which `claude_voice` passes to the local model but never speaks: that Claude will
+answer aloud by itself, so say only the speech and call no other tools. Without it, qwen3.5-35b-a3b
+fetched Claude's answer or asked again in 9 to 12 of 32 replies (`route_check.py --reply`); with it,
+in none:
 
 ```sh
 curl -X POST localhost:11437/voice -d '{"action": "ask", "request": "why is my NAS loud", "think": false}'

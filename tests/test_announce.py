@@ -12,7 +12,7 @@ from aiohttp import web
 
 import announce, claude, homeassistant, jobs
 from dispatcher import Dispatcher
-from voice import ACKNOWLEDGEMENTS
+from voice import ACKNOWLEDGEMENTS, QUICK_NOTE, THINK_NOTE
 
 TOKEN = "fake-token"
 
@@ -561,6 +561,27 @@ def say(d, **body):
         r = await d.voice.handle(Request())
         return json.loads(r.body)["speech"] if r.status == 200 else r.status
     return call()
+
+
+def test_voice_note_for_the_language_model(tmp_path):
+    async def body(d, fake):
+        class Request:
+            def __init__(self, **body):
+                self.body = body
+
+            async def read(self):
+                return json.dumps(self.body).encode()
+
+        async def answer(**body):
+            return json.loads((await d.voice.handle(Request(**body))).body)
+        return (await answer(action="ask", request="why is the sky blue"),
+                await answer(action="ask", request="plan my week", think=True),
+                await answer(action="ask", request=" "))
+
+    quick, think, empty = run_dispatcher(tmp_path, body)
+    assert quick["speech"] in ACKNOWLEDGEMENTS and quick["note"] == QUICK_NOTE
+    assert think["note"] == THINK_NOTE
+    assert empty == {"speech": "I didn't catch the question."}
 
 
 def test_voice_asking_and_holding(tmp_path):

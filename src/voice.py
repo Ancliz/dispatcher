@@ -31,6 +31,13 @@ ACKNOWLEDGEMENTS = [
 # Said while the satellite gets ready to ask which project a question is about. Fixed, so it's cached
 HOLD_ON = "Hold on."
 
+# Sent to the local language model with the reply to a queued question, never spoken. Without them it
+# often fetched Claude's answer or asked again straight after, then answered itself over Claude.
+QUICK_NOTE = ("Claude has the question and will say its answer aloud by itself in a moment. "
+              "Say only the speech above, then stop: no other tools.")
+THINK_NOTE = ("Claude has the question and will say its answer aloud by itself once it has thought it over. "
+              "Say only the speech above, then stop: no other tools.")
+
 # How long a question waits for you to say which project it's about, in seconds
 PICK_WAIT = 180
 
@@ -79,7 +86,8 @@ class Voice:
 
     async def handle(self, request):
         """What Home Assistant's voice commands call. Always answers 200 with {"speech": ...}, the
-        sentence to say, because Home Assistant's rest_command can't read the body of an error.
+        sentence to say, because Home Assistant's rest_command can't read the body of an error. When a
+        question has been queued, "note" tells the local language model what happens next.
         {"action": "ask", "request": ..., "think": false}, "latest", "approve", "cancel",
         {"action": "updates", "target": ...}, "follow", {"action": "project", "target": ...}, where
         the target is a project, "automatic" or "no project", and {"action": "pick", "target": ...},
@@ -94,7 +102,9 @@ class Voice:
         if action not in handlers:
             return web.json_response({"error": f"'action' must be one of {', '.join(handlers)}"}, status=400)
         assert body is not None
-        return web.json_response({"speech": await handlers[action](body)})
+        result = await handlers[action](body)
+        speech, note = result if isinstance(result, tuple) else (result, None)
+        return web.json_response({"speech": speech, **({"note": note} if note else {})})
 
     async def ask(self, body):
         text, think = body.get("request"), body.get("think") is True
@@ -118,7 +128,7 @@ class Voice:
         return last if age.total_seconds() < FOLLOW_SECONDS else None
 
     def queue(self, text, think, project, thread=None):
-        """Queue a question and say so, or say why it wasn't."""
+        """Queue a question and say so, with a note for the language model, or say why it wasn't."""
         assert self.jobs is not None
         try:
             job_id, held = self.jobs.add("think" if think else "quick", text, thread, project)
@@ -130,9 +140,9 @@ class Voice:
             return (f"That mentions {spoken_list(held)}, so I've held it. "
                     "Say send it anyway to send it, or cancel that.")
         if think:
-            return "Okay, Claude will think it over. I'll tell you when it answers."
+            return "Okay, Claude will think it over. I'll tell you when it answers.", THINK_NOTE
         self.announcer.expect(job_id)
-        return random.choice(ACKNOWLEDGEMENTS)
+        return random.choice(ACKNOWLEDGEMENTS), QUICK_NOTE
 
     def ask_which(self, text, think, candidates):
         """Hold a question until you say which project it's about. The satellite asks and listens for

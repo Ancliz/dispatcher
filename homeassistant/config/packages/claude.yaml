@@ -37,7 +37,9 @@ rest_command:
 script:
   claude_voice:
     alias: Claude voice command
-    description: Passes a voice command to the dispatcher and returns the sentence to say. Used by the other Claude scripts and intents.
+    description: >-
+      Passes a voice command to the dispatcher and returns the sentence to say, and a note for the
+      language model once a question is queued. Used by the other Claude scripts and intents.
     icon: mdi:robot-outline
     mode: parallel
     fields:
@@ -53,10 +55,12 @@ script:
         response_variable: reply
         continue_on_error: true
       - variables:
+          ok: "{{ reply is defined and reply.status == 200 and reply.content is mapping }}"
           result:
             speech: >-
-              {{ reply.content.speech if reply is defined and reply.status == 200 and reply.content is mapping
-                 else "Sorry, I couldn't reach Claude's dispatcher." }}
+              {{ reply.content.speech if ok else "Sorry, I couldn't reach Claude's dispatcher." }}
+            # Not spoken: tells the language model what happens next, so it doesn't fetch the answer itself
+            note: "{{ reply.content.note if ok and reply.content.note is defined else '' }}"
       - stop: Done
         response_variable: result
 
