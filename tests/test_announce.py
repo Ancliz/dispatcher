@@ -710,7 +710,7 @@ def test_voice_what_did_claude_say(tmp_path):
     before, answer, busy = run_dispatcher(tmp_path, body)
     assert before == "Claude hasn't answered anything yet."
     assert answer == "the answer"
-    assert busy == "Claude is still working on your last question. Before that, Claude said: the answer"
+    assert busy == "Claude is still working on your last question."
 
 
 def test_voice_choosing_where_updates_go(tmp_path):

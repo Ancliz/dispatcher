@@ -184,16 +184,18 @@ class Voice:
         assert self.jobs is not None
         done = self.jobs.latest("done")
         newest = self.jobs.latest()
-        before = ""
         if newest and (done is None or newest["id"] > done["id"]):
-            before = {"held": "Your last question is waiting for you to say send it anyway. ",
-                      "queued": "Claude hasn't started on your last question yet. ",
-                      "running": "Claude is still working on your last question. ",
-                      "failed": "Claude couldn't answer your last question. "}.get(newest["status"], "")
+            # Only the newest question's state. An older answer read out with it is about something
+            # else, and the local language model took one for an error in the new question.
+            state = {"held": "Your last question is waiting for you to say send it anyway.",
+                     "queued": "Claude hasn't started on your last question yet.",
+                     "running": "Claude is still working on your last question.",
+                     "failed": "Claude couldn't answer your last question."}.get(newest["status"])
+            if state:
+                return state
         if done is None:
-            return before + ("" if before else "Claude hasn't answered anything yet.")
-        answer = (done["say"] or done["result"] or "").strip()[:LONGEST]
-        return before + ("Before that, Claude said: " if before else "") + answer
+            return "Claude hasn't answered anything yet."
+        return (done["say"] or done["result"] or "").strip()[:LONGEST]
 
     async def approve(self, body):
         assert self.jobs is not None
