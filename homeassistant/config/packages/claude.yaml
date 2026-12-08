@@ -148,7 +148,9 @@ script:
   # For the local language model too: expose it to Assist
   claude_answer:
     alias: Claude's last answer
-    description: Gets the last answer Claude gave, to repeat it when the user asks what Claude said.
+    description: >-
+      Gets the last answer Claude gave, to repeat it when the user asks what Claude said. Never
+      call it after ask_claude: Claude's new answer is spoken by itself when it's ready.
     icon: mdi:robot
     mode: parallel
     sequence:
