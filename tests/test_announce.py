@@ -2,7 +2,7 @@
 
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
-import argparse, asyncio, json, os, time
+import argparse, asyncio, json, logging, os, time
 from datetime import time as clock
 from types import SimpleNamespace as NS
 
@@ -83,6 +83,27 @@ def test_quiet_hours_send_a_notification_instead(tmp_path):
     assert r.resolve(None, "assist_satellite.den", clock(7, 0)).reason == "area"
     # A notification is already quiet, so it's kept, with its reason
     assert r.resolve("Phone notification", None, clock(23, 0)).reason == "override"
+
+
+def test_a_failed_sink_falls_back_to_the_satellite_then_the_default(tmp_path):
+    r = router(tmp_path)
+    speaker = announce.Choice(r.targets.sink("Den speaker"), "area")
+    satellite = announce.Choice(r.targets.sink("Den satellite"), "satellite")
+    phone = announce.Choice(r.targets.sink("Phone"), "default")
+    assert r.fallback(speaker, "assist_satellite.den", NOON) == announce.Choice(r.targets.sink("Den satellite"), "fallback")
+    assert r.fallback(satellite, "assist_satellite.den", NOON).sink.name == "Phone"
+    assert r.fallback(speaker, None, NOON).sink.name == "Phone"
+    assert r.fallback(phone, None, NOON) is None
+
+
+def test_a_fallback_never_breaks_quiet_hours(tmp_path):
+    r = router(tmp_path, {**TARGETS, "quiet_hours": {"start": "22:00", "end": "07:00", "sink": "Phone notification"},
+                          "default": "Phone notification"})
+    quiet = announce.Choice(r.targets.sink("Phone notification"), "quiet")
+    speaker = announce.Choice(r.targets.sink("Den speaker"), "override")
+    assert r.fallback(quiet, "assist_satellite.den", clock(23, 0)) is None
+    assert r.fallback(speaker, "assist_satellite.den", clock(23, 0)).sink.name == "Phone notification"
+    assert r.fallback(speaker, "assist_satellite.den", NOON).sink.name == "Den satellite"
 
 
 def test_quiet_hours_within_one_day(tmp_path):
@@ -186,6 +207,7 @@ class FakeHA:
         self.running = running
         self.sockets = []
         self.fail = None  # an HTTP status to answer service calls with
+        self.failing = set()  # entity ids whose service calls are refused, as a player that can't play is
 
     async def service(self, request):
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
@@ -193,6 +215,10 @@ class FakeHA:
             return web.Response(status=self.fail, text="Service not found.")
         domain, service, data = request.match_info["domain"], request.match_info["service"], await request.json()
         self.calls.append((domain, service, data))
+        refused = next((v for v in data.values() if isinstance(v, str) and v in self.failing), None)
+        if refused:
+            return web.json_response({"message": f"Entity {refused} does not support action {domain}.{service}"},
+                                     status=400)
         if (domain, service) == ("input_select", "select_option"):
             await self.change(data["entity_id"], data["option"])
         return web.json_response([])
@@ -463,6 +489,28 @@ def test_announce_endpoint(tmp_path):
     assert responses[1] == (200, {"sink": "Porch speaker", "reason": "asked"})
     assert responses[2][0] == 404 and responses[3][0] == 400
     assert last[0:2] == ("tts", "speak")
+
+
+def test_an_announcement_falls_back_and_says_so(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger="dispatcher")
+
+    async def body(d, fake):
+        await until(lambda: d.announcer.ha_connected)
+        d.jobs.remember("last_satellite", "assist_satellite.den")
+        fake.failing.add("media_player.den")
+        fell_back = await post(d, {"message": "dinner's ready"})
+        asked = await post(d, {"message": "hi", "sink": "Den speaker"})
+        return (fell_back.status, json.loads(fell_back.body)), asked.status, fake.calls[-2]
+
+    fell_back, asked, call = run_dispatcher(tmp_path, body)
+    assert fell_back == (200, {"sink": "Den satellite", "reason": "fallback"})
+    assert call[0:2] == ("assist_satellite", "announce") and call[2]["entity_id"] == "assist_satellite.den"
+    assert asked == 502  # a sink asked for by name isn't swapped for another
+    events = {r.event: r for r in caplog.records if hasattr(r, "event")}
+    assert events["announce_failed"].sink == "Den speaker"
+    assert events["announce_fallback"].sink == "Den satellite" and events["announce_fallback"].failed == "Den speaker"
+    assert events["announced"].fell_back_from == "Den speaker"
+    assert "announced on Den satellite (fell back from Den speaker)" in caplog.text
 
 
 def test_announce_without_targets(tmp_path):

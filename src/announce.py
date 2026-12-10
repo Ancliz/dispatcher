@@ -287,6 +287,18 @@ class Router:
             choice = Choice(targets.sink(targets.quiet.sink), "quiet")
         return choice
 
+    def fallback(self, failed: Choice, satellite: str | None, now: time) -> Choice | None:
+        """Where to try when `failed` couldn't be said: the satellite last spoken to, then the default,
+        whichever is another sink first. None if there's no other, and never anything audible during
+        quiet hours, so a fallback can't make a sound they would have kept quiet."""
+        targets = self.targets
+        spoken = next((s for s in targets.sinks if s.entity == satellite), None) if satellite else None
+        quiet = targets.quiet is not None and targets.quiet.active(now)
+        for sink in [spoken, targets.sink(targets.default)]:
+            if sink is not None and sink.name != failed.sink.name and not (quiet and not sink.silent):
+                return Choice(sink, "fallback")
+        return None
+
     def options(self) -> list[str]:
         """The override's options: Follow me, then every sink and area, each once."""
         targets = self.targets

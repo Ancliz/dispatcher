@@ -145,17 +145,32 @@ class Announcer:
                 self.log_unsaid(str(err))
                 raise AnnounceError(str(err), status=502) from None
             choice = self.router.resolve(override, self.jobs.recall("last_satellite"), datetime.now().time())
-        domain, service, data = announce.call(choice.sink, message, self.router.targets.tts, title, chime)
-        began = time.monotonic()
-        try:
-            await self.home.call(domain, service, data)
-        except homeassistant.HomeAssistantError as err:
-            self.log_unsaid(str(err), choice)
-            raise AnnounceError(str(err), status=502) from None
+        failed = None  # the sink that couldn't say it, when this is a fallback
+        while True:
+            domain, service, data = announce.call(choice.sink, message, self.router.targets.tts, title, chime)
+            began = time.monotonic()
+            try:
+                await self.home.call(domain, service, data)
+                break
+            except homeassistant.HomeAssistantError as err:
+                self.log_unsaid(str(err), choice)
+                # A sink the router chose gets one more try elsewhere, so the answer isn't lost; one asked
+                # for by name doesn't
+                fallback = None
+                if sink is None and choice.reason != "fallback":
+                    assert self.jobs is not None
+                    fallback = self.router.fallback(choice, self.jobs.recall("last_satellite"), datetime.now().time())
+                if fallback is None:
+                    raise AnnounceError(str(err), status=502) from None
+                log.warning("falling back to %s, since %s couldn't say it", fallback.sink.name, choice.sink.name,
+                            extra={"event": "announce_fallback", "sink": fallback.sink.name, "failed": choice.sink.name})
+                failed, choice = choice.sink.name, fallback
         seconds = round(time.monotonic() - began, 3)
-        log.info("announced on %s (%s) in %.1f s", choice.sink.name, choice.reason, seconds,
+        log.info("announced on %s (%s) in %.1f s", choice.sink.name,
+                 f"fell back from {failed}" if failed else choice.reason, seconds,
                  extra={"event": "announced", "sink": choice.sink.name, "sink_kind": choice.sink.kind,
-                        "reason": choice.reason, "seconds": seconds, "chars": len(message)})
+                        "reason": choice.reason, "seconds": seconds, "chars": len(message),
+                        **({"fell_back_from": failed} if failed else {})})
         return choice
 
     def log_unsaid(self, reason, choice=None):

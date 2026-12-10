@@ -111,6 +111,12 @@ A sink is chosen when the answer is ready, not when you ask:
 During `quiet_hours`, if set, anything that would make a sound goes to the quiet sink instead,
 usually a plain phone notification.
 
+If Home Assistant refuses the sink chosen this way, such as a soundbar whose integration can't
+play media, the answer is tried once more on the satellite you last spoke to, or else the default,
+so it isn't lost. A fallback is never louder than quiet hours allow, and a sink asked for by name
+gets no fallback. Both are logged: `announce_failed` for the sink that refused, `announce_fallback`
+for where it went instead, then `announced` with `fell_back_from`.
+
 | Kind | How it's said |
 | --- | --- |
 | `satellite` | `assist_satellite.announce` |
@@ -128,7 +134,7 @@ curl -X POST localhost:11437/announce -d '{"message": "Testing", "sink": "Study"
 ```
 
 It answers `{"sink": ..., "reason": ...}`, where the reason is `override`, `area`, `satellite`,
-`default`, `quiet` or `asked`. `title` sets a `notify` sink's notification title (default "Claude").
+`default`, `quiet`, `asked` or `fallback`. `title` sets a `notify` sink's notification title (default "Claude").
 It answers 404 for an unknown sink, 503 if announcing isn't set up or `targets.yaml` is wrong, and
 502 if Home Assistant refused or couldn't be reached. An announcement that fails isn't tried again.
 
@@ -476,8 +482,9 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `learn_reset` | warning | `learned.json` couldn't be read, so it was started afresh |
 | `gateway_error` | error | `reason`; nothing can be sent until it's fixed. Logged once per new problem |
 | `gateway_ok` | info | The gateway works again after an error |
-| `announced` | info | `sink`, `sink_kind`, `reason` (override, area, satellite, default, quiet or asked), `seconds` (for a satellite, until it finished speaking), `chars`; never the message |
+| `announced` | info | `sink`, `sink_kind`, `reason` (override, area, satellite, default, quiet, asked or fallback), `fell_back_from` (the sink that refused, for a fallback), `seconds` (for a satellite, until it finished speaking), `chars`; never the message |
 | `announce_failed` | error | `reason`, `sink` if one was chosen |
+| `announce_fallback` | warning | `sink` (tried instead), `failed` (the sink that refused) |
 | `followed_up` | info | `job`, `seconds` (from the acknowledgement until the answer was asked for), `waited` (for the satellite to finish), `sink`: a quick voice question's answer followed the acknowledgement |
 | `satellite_busy` | warning | `satellite`: a follow-up went ahead after 15 s because the satellite still looked busy |
 | `heard` | info | `satellite`: a different satellite than last time started processing a command |
