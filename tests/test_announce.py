@@ -12,7 +12,7 @@ from aiohttp import web
 
 import announce, claude, homeassistant, jobs
 from dispatcher import Dispatcher
-from voice import ACKNOWLEDGEMENTS, QUICK_NOTE, THINK_NOTE
+from voice import ACKNOWLEDGEMENTS, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE
 
 TOKEN = "fake-token"
 
@@ -353,7 +353,8 @@ def args(tmp_path, url):
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
-        conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3)
+        conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3,
+        local_entity="input_boolean.claude_local_only")
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
@@ -582,6 +583,38 @@ def test_voice_note_for_the_language_model(tmp_path):
     assert quick["speech"] in ACKNOWLEDGEMENTS and quick["note"] == QUICK_NOTE
     assert think["note"] == THINK_NOTE
     assert empty == {"speech": "I didn't catch the question."}
+
+
+def test_voice_local_only(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.announcer.local_only)  # read once Home Assistant is ready
+        job_id, _ = d.jobs.add("echo", "the answer")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        local = await say(d, action="ask", request="why is the sky blue")
+        more = await say(d, action="more", request="and at sunset?")
+        newest_while_local = d.jobs.latest()["request"]
+        await fake.change("input_boolean.claude_local_only", "off")
+        await until(lambda: not d.announcer.local_only)
+        asked = await say(d, action="ask", request="why is the sky blue")
+        return local, more, newest_while_local, asked, d.jobs.latest()["request"]
+
+    local, more, newest_while_local, asked, newest = run_dispatcher(
+        tmp_path, body, states={"input_boolean.claude_local_only": "on"})
+    assert local == more == LOCAL_ONLY
+    assert newest_while_local == "the answer"  # nothing was queued
+    assert asked in ACKNOWLEDGEMENTS and newest == "why is the sky blue"
+
+
+def test_voice_local_only_note(tmp_path):
+    async def body(d, fake):
+        class Request:
+            async def read(self):
+                return json.dumps({"action": "ask", "request": "why is the sky blue"}).encode()
+        await until(lambda: d.announcer.local_only)
+        return json.loads((await d.voice.handle(Request())).body), d.jobs.latest()
+
+    answer, newest = run_dispatcher(tmp_path, body, states={"input_boolean.claude_local_only": "on"})
+    assert answer == {"speech": LOCAL_ONLY, "note": LOCAL_NOTE} and newest is None
 
 
 def test_voice_asking_and_holding(tmp_path):

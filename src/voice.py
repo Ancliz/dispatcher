@@ -31,6 +31,10 @@ ACKNOWLEDGEMENTS = [
 # Said while the satellite gets ready to ask which project a question is about. Fixed, so it's cached
 HOLD_ON = "Hold on."
 
+# Said, and sent to the local language model, when a question would go to Claude while local only is on
+LOCAL_ONLY = "Local only is on, so Claude wasn't asked."
+LOCAL_NOTE = "Nothing was sent to Claude, because it is switched off. Answer the question yourself instead of saying this."
+
 # Sent to the local language model with the reply to a queued question, never spoken. Without them it
 # often fetched Claude's answer or asked again straight after, then answered itself over Claude.
 QUICK_NOTE = ("Claude has the question and will say its answer aloud by itself in a moment. "
@@ -110,6 +114,8 @@ class Voice:
         text, think = body.get("request"), body.get("think") is True
         if not isinstance(text, str) or not text.strip():
             return "I didn't catch the question."
+        if self.announcer.local_only:
+            return LOCAL_ONLY, LOCAL_NOTE
         found = self.project_for(text.strip())
         last = self.recent()
         if last is not None and carries_on(found, last["project"]):
@@ -165,6 +171,9 @@ class Voice:
             return "There's no question waiting for a project."
         if not isinstance(target, str) or not target.strip():
             return f"Is it {spoken_list(pending.candidates, 'or')}?"
+        if self.announcer.local_only:
+            self.pending = None
+            return LOCAL_ONLY, LOCAL_NOTE
         heard = re.sub(r"^\s*(it's|it is|for|in|about)?\s*(the\s+)?|\s+(one|project)\s*$", "", target.strip(), flags=re.IGNORECASE)
         if same_name(heard) in ("neither", "none", "noproject", "neitherofthem", "noneofthem"):
             self.pending = None
@@ -185,6 +194,8 @@ class Voice:
         assert self.jobs is not None
         request = body.get("request")
         text = request.strip() if isinstance(request, str) and request.strip() else "Tell me more about that."
+        if self.announcer.local_only:
+            return LOCAL_ONLY, LOCAL_NOTE
         last = self.jobs.latest_answered(("quick", "think"))
         if last is None:
             return "There's nothing to follow up yet."
@@ -209,6 +220,8 @@ class Voice:
 
     async def approve(self, body):
         assert self.jobs is not None
+        if self.announcer.local_only:
+            return "Local only is on, so nothing was sent to Claude."
         try:
             job = self.jobs.approve(self.newest("held"))
         except (jobs.NotFound, jobs.Conflict):

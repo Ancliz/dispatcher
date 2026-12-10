@@ -26,6 +26,12 @@ input_boolean:
     name: Conversation mode
     icon: mdi:account-voice
 
+  # Local only: while it's on, nothing is sent to Claude, and the local language model answers what
+  # would have gone to Claude itself. Off when first added, so Claude is used until you turn it on
+  claude_local_only:
+    name: Local only
+    icon: mdi:cloud-off-outline
+
 rest_command:
   dispatcher_voice:
     url: !secret dispatcher_voice_url

@@ -711,6 +711,8 @@ def main():
                    help="where satellites reach the dispatcher, e.g. http://192.168.1.20:11437; conversation mode needs it")
     p.add_argument("--talk-entity", default=env("DISPATCH_TALK_ENTITY", "input_boolean.claude_conversation"),
                    help="the input_boolean that turns conversation mode on and off")
+    p.add_argument("--local-entity", default=env("DISPATCH_LOCAL_ENTITY", "input_boolean.claude_local_only"),
+                   help="the input_boolean that, while on, stops questions going to Claude so the local model answers them; empty for none")
     p.add_argument("--talk-minutes", type=float, default=float(env("DISPATCH_TALK_MINUTES", "3")),
                    help="minutes without anything said before conversation mode turns itself off")
     p.add_argument("--no-conversations", dest="conversations", action="store_false",

@@ -232,6 +232,16 @@ curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the loun
 `POST /override {"target": ...}` sets the override for anything else, with the same loose
 matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
 
+## Local only
+
+While `input_boolean.claude_local_only` ("Local only") is on, nothing is sent to Claude. A question
+that would have gone to Claude gets "Local only is on, so Claude wasn't asked.", and the local model
+gets a note to answer it itself instead. Following up, picking a project for a held question and
+sending a held one are refused the same way. Repeating Claude's last answer, cancelling and choosing
+where answers go still work. Turn it on from a dashboard, an automation, or by voice if you expose it
+to Assist. It's off when first added, and the dispatcher reads it when it connects to Home Assistant
+and follows it from then on; `DISPATCH_LOCAL_ENTITY` names another switch, or none.
+
 ## Conversation mode
 
 While `input_boolean.claude_conversation` is on, you can keep talking without the wake word: each

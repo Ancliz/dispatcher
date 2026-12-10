@@ -82,6 +82,7 @@ class Announcer:
         self.satellites: dict[str, str] = {}  # assist satellite -> its state
         self.satellite_moved = asyncio.Event()
         self.talk: talk.Talk | None = None  # conversation mode, once Home Assistant is set
+        self.local_only = False  # while the local only switch is on, nothing goes to Claude
 
     def start(self):
         """Load targets.yaml and follow Home Assistant, if HA_URL and HA_TOKEN are set."""
@@ -355,6 +356,25 @@ class Announcer:
             log.info("following Home Assistant", extra={"event": "ha_connected"})
         self.ha_connected = True
         await self.set_options()
+        await self.read_local_only()
+
+    async def read_local_only(self):
+        """Read the local only switch, which changes are followed from then on. Unreadable, it's left as it was."""
+        if not self.args.local_entity or self.home is None:
+            return
+        try:
+            state = await self.home.state(self.args.local_entity)
+        except homeassistant.HomeAssistantError as err:
+            log.warning("couldn't read %s: %s", self.args.local_entity, err,
+                        extra={"event": "local_unknown", "reason": str(err)})
+            return
+        self.set_local_only(state == "on")
+
+    def set_local_only(self, on):
+        if on != self.local_only:
+            log.info("local only %s: questions %s", "on" if on else "off",
+                     "aren't sent to Claude" if on else "go to Claude again", extra={"event": "local_only", "on": on})
+        self.local_only = on
 
     def heard(self, satellite):
         """A satellite started processing a command, so you're near it."""
@@ -369,7 +389,7 @@ class Announcer:
 
     def changed(self, entity, state):
         """A watched entity changed: the override or the project, set by voice or in Home Assistant,
-        conversation mode's switch, or a satellite."""
+        conversation mode's or local only's switch, or a satellite."""
         assert self.jobs is not None
         if entity.startswith("assist_satellite."):
             self.satellites[entity] = state
@@ -379,6 +399,9 @@ class Announcer:
             return
         if self.talk and entity == self.talk.entity:
             self.talk.changed(entity, state)
+            return
+        if self.args.local_entity and entity == self.args.local_entity:
+            self.set_local_only(state == "on")  # unavailable counts as off, so Claude isn't lost with the switch
             return
         if state in ("unknown", "unavailable"):
             return
@@ -425,7 +448,8 @@ class Announcer:
             reason = "the connection ended"
             try:
                 await self.home.watch(self.ready, self.heard, frozenset([self.args.override_entity, self.args.project_entity,
-                                                                          *([self.talk.entity] if self.talk else [])]),
+                                                                          *([self.talk.entity] if self.talk else []),
+                                                                          *([self.args.local_entity] if self.args.local_entity else [])]),
                                       self.changed)
             except homeassistant.HomeAssistantError as err:
                 reason = str(err)
