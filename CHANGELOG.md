@@ -7,6 +7,36 @@ that set it, so `git log v0.1.2..v0.1.3` lists what went into 0.1.3.
 
 ## Unreleased
 
+## 0.3.0 - 2026-12-13
+
+The local model reads the shared notes, jobs and monitoring itself, and anything destructive waits
+for a spoken yes.
+
+### Added
+
+- The local model has tools of its own over the shared notes and jobs: listing and reading the notes
+  projects, searching their decisions, listing the jobs and cancelling one, and seeing and changing
+  where answers go. Each is a script in the Home Assistant package, named as its tool, that sends the
+  new `tool` action to `/voice`. Nothing leaves the house, so results have the real names in place
+  of the notes' placeholders. The tools don't name a model. Each call is logged as `tool_called`.
+- Monitoring tools for the local model, over the house's Prometheus and Loki: `whats_down`,
+  `recent_restarts`, `host_status` (the NAS too), `network_status`, `log_errors` and `search_logs`.
+  They only read, and the model fills in a machine, service, words or hours rather than writing
+  queries. Set `DISPATCH_PROMETHEUS_URL` and `DISPATCH_LOKI_URL` to have them.
+- Anything destructive waits for a spoken yes. A tool with a `confirm` function, such as
+  `cancel_job`, doesn't run when the model calls it: the satellite asks the call back as a question
+  with `assist_satellite.ask_question`, and it runs only if you say yes. The answer comes back to the
+  dispatcher, never to the model. Logged as `confirm_asked` and `confirm_answered`.
+- Plugins can add tools with `ctx.add_tool`, with `confirm` for destructive ones.
+- `tools/script_groups.py` puts the package's scripts into categories and labels in Home Assistant.
+
+### Changed
+
+- `ask_claude`'s description no longer claims questions about the notes, jobs, where answers go or
+  the monitoring; the suggested instructions send those to the new scripts.
+- The routing check takes every script from the package, and reports a call to a tool script by the
+  tool's name.
+
 ## 0.2.0 - 2026-12-12
 
 Plugins, a secrets-only mode for full context, conversation mode and the code in one package.
