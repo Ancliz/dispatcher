@@ -1,0 +1,70 @@
+"""Running the service: its options, which default to the environment (see .env.example)."""
+
+import argparse, logging, os, sys
+
+from aiohttp import web
+
+from dispatcher import logsetup
+from dispatcher.cli.defaults import ROOT, Defaults
+from dispatcher.service import VERSION
+from dispatcher.service.api import make_app
+
+log = logging.getLogger("dispatcher")
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def parser(d: Defaults) -> argparse.ArgumentParser:
+    env = os.environ.get
+    p = argparse.ArgumentParser(prog="dispatcher", description="Hands heavy questions from the house assistant to Claude, and brings "
+                                            "the answers back to the room you're in.",
+                                epilog="Also: 'dispatcher redact TEXT' shows what would be sent; 'dispatcher learn' reads names "
+                                       "from Home Assistant now; 'dispatcher notes init|check|redact|proposed|search' works on the notes repo; "
+                                       "'dispatcher restore FILE' shows a note with the real names")
+    p.add_argument("--data", default=d.data, help="where jobs and private files live")
+    p.add_argument("--host", default=env("DISPATCH_HOST", "0.0.0.0"))
+    p.add_argument("--port", type=int, default=int(env("DISPATCH_PORT", "11437")))
+    p.add_argument("--concurrency", type=int, default=int(env("DISPATCH_CONCURRENCY", "2")), help="jobs run at once")
+    p.add_argument("--echo-seconds", type=float, default=float(env("DISPATCH_ECHO_SECONDS", "5")),
+                   help="how long the test 'echo' kind waits")
+    p.add_argument("--learn-hours", type=float, default=float(env("DISPATCH_LEARN_HOURS", "6")),
+                   help="hours between reading names from Home Assistant, 0 for never")
+    p.add_argument("--mode", choices=("forward", "capture"), default=env("DISPATCH_MODE", "forward"),
+                   help="capture saves what would be sent to Claude, without sending it")
+    p.add_argument("--quick-model", default=env("DISPATCH_QUICK_MODEL", "claude-haiku-5-5"))
+    p.add_argument("--quick-effort", choices=EFFORTS, default=env("DISPATCH_QUICK_EFFORT", "low"))
+    p.add_argument("--think-model", default=env("DISPATCH_THINK_MODEL", "claude-opus-5-5"))
+    p.add_argument("--think-effort", choices=EFFORTS, default=env("DISPATCH_THINK_EFFORT", "high"))
+    p.add_argument("--search-uses", type=int, default=int(env("DISPATCH_SEARCH_USES", "3")),
+                   help="web searches per answer, 0 for none")
+    p.add_argument("--override-entity", default=env("DISPATCH_OVERRIDE_ENTITY", "input_select.claude_updates_to"),
+                   help="the input_select that sends spoken answers to one place; its options are filled from targets.yaml")
+    p.add_argument("--project-entity", default=env("DISPATCH_PROJECT_ENTITY", "input_select.claude_project"),
+                   help="the input_select that sets the notes project new questions belong to; its options are the notes projects")
+    p.add_argument("--notes", default=d.notes, help="the notes repo")
+    p.add_argument("--url", default=env("DISPATCH_URL", ""),
+                   help="where satellites reach the dispatcher, e.g. http://192.168.1.20:11437; conversation mode needs it")
+    p.add_argument("--talk-entity", default=env("DISPATCH_TALK_ENTITY", "input_boolean.claude_conversation"),
+                   help="the input_boolean that turns conversation mode on and off")
+    p.add_argument("--local-entity", default=env("DISPATCH_LOCAL_ENTITY", "input_boolean.claude_local_only"),
+                   help="the input_boolean that, while on, stops questions going to Claude so the local model answers them; empty for none")
+    p.add_argument("--talk-minutes", type=float, default=float(env("DISPATCH_TALK_MINUTES", "3")),
+                   help="minutes without anything said before conversation mode turns itself off")
+    p.add_argument("--no-conversations", dest="conversations", action="store_false",
+                   default=env("DISPATCH_CONVERSATIONS", "1").lower() not in ("0", "false", "no", "off"),
+                   help="don't keep a daily log of what was asked and answered in the notes repo")
+    p.add_argument("--state-budget", type=int, default=int(env("DISPATCH_STATE_BUDGET", "8000")),
+                   help="characters of a project's state.md before a warning to trim it")
+    p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
+                   default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
+                   help="don't let a declined 'think' request be answered by another model")
+    p.set_defaults(run=run, ha_url=d.ha_url, ha_token=d.ha_token)
+    return p
+
+
+def run(args: argparse.Namespace) -> None:
+    logsetup.setup("dispatcher", ROOT)
+    if args.concurrency < 1:
+        sys.exit("DISPATCH_CONCURRENCY must be at least 1")
+    log.info("dispatcher %s listening on %s:%d", VERSION, args.host, args.port)
+    web.run_app(make_app(args), host=args.host, port=args.port, print=None)

@@ -2,16 +2,19 @@
 
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
-import asyncio, json
+import asyncio, json, logging
 from datetime import datetime
 from types import SimpleNamespace as NS
 
 import anthropic, httpx2, pytest
 
-import claude, jobs
+from dispatcher.claude import ClaudeError
+from dispatcher.claude.answer import Memory, finished_say, joined, split_memory, split_say
+from dispatcher.claude.client import Claude
+from dispatcher.claude.prompt import SYSTEM, Route, Turn, build, dated
 
-QUICK = claude.Route("quick", "claude-haiku-5-5", "low", 16000, 3, False)
-THINK = claude.Route("think", "claude-opus-5-5", "high", 64000, 3, True)
+QUICK = Route("quick", "claude-haiku-5-5", "low", 16000, 3, False)
+THINK = Route("think", "claude-opus-5-5", "high", 64000, 3, True)
 
 
 def text(t):
@@ -68,7 +71,7 @@ class FakeClient:
 
 
 def ask(route, question, *replies):
-    worker = claude.Claude("forward", "unused")
+    worker = Claude("forward", "unused")
     worker.client = FakeClient(*replies)
     return asyncio.run(worker.ask(route, question)), worker.client.sent
 
@@ -81,43 +84,43 @@ def api_error(cls, status):
 # The request
 
 def test_build_quick():
-    body = claude.build(QUICK, "why is <HOST-1> slow")
+    body = build(QUICK, "why is <HOST-1> slow")
     assert body["model"] == "claude-haiku-5-5" and body["max_tokens"] == 16000
     assert body["messages"] == [{"role": "user", "content": "why is <HOST-1> slow"}]
-    assert body["system"] == [{"type": "text", "text": claude.SYSTEM, "cache_control": {"type": "ephemeral"}}]
+    assert body["system"] == [{"type": "text", "text": SYSTEM, "cache_control": {"type": "ephemeral"}}]
     assert body["thinking"] == {"type": "adaptive"} and body["output_config"] == {"effort": "low"}
     assert body["tools"] == [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
     assert "fallbacks" not in body and "betas" not in body
 
 
 def test_build_think_has_fallbacks_and_the_newer_search():
-    body = claude.build(THINK, "plan it")
+    body = build(THINK, "plan it")
     assert body["fallbacks"] == "default" and body["betas"] == ["server-side-fallback-2026-07-01"]
     assert body["tools"][0]["type"] == "web_search_20260209"
 
 
 def test_no_search_and_no_fallbacks_for_other_models():
-    body = claude.build(claude.Route("think", "claude-opus-4-8", "high", 64000, 0, True), "x")
+    body = build(Route("think", "claude-opus-4-8", "high", 64000, 0, True), "x")
     assert "tools" not in body and "fallbacks" not in body
 
 
 def test_background_goes_first_with_a_cache_breakpoint():
-    body = claude.build(QUICK, "the question", background="where the project stands")
+    body = build(QUICK, "the question", background="where the project stands")
     assert body["messages"] == [{"role": "user", "content": [
         {"type": "text", "text": "where the project stands", "cache_control": {"type": "ephemeral"}},
         {"type": "text", "text": "the question"}
     ]}]
-    assert claude.build(QUICK, "the question", background="")["messages"] == [{"role": "user", "content": "the question"}]
+    assert build(QUICK, "the question", background="")["messages"] == [{"role": "user", "content": "the question"}]
 
 
 def test_the_date_goes_before_the_question():
-    assert claude.dated("q", datetime(2026, 12, 4, 6, 5)) == "It's Friday 4 December 2026, 6:05 am.\n\nq"
-    assert claude.dated("q", datetime(2026, 12, 4, 18, 30)).startswith("It's Friday 4 December 2026, 6:30 pm.")
+    assert dated("q", datetime(2026, 12, 4, 6, 5)) == "It's Friday 4 December 2026, 6:05 am.\n\nq"
+    assert dated("q", datetime(2026, 12, 4, 18, 30)).startswith("It's Friday 4 December 2026, 6:30 pm.")
 
 
 def test_the_system_prompt_never_changes():
-    assert claude.build(QUICK, "a")["system"] == claude.build(THINK, "b")["system"]
-    assert "{" not in claude.SYSTEM, "nothing is formatted into it"
+    assert build(QUICK, "a")["system"] == build(THINK, "b")["system"]
+    assert "{" not in SYSTEM, "nothing is formatted into it"
 
 
 # Splitting the answer
@@ -131,37 +134,47 @@ def test_the_system_prompt_never_changes():
     ("SAY: Ask <HOME_LAB-1> > <ROOM-2>.", "Ask <HOME_LAB-1> > <ROOM-2>.", "Ask <HOME_LAB-1> > <ROOM-2>.")
 ])
 def test_split_say(answer, say, full):
-    assert claude.split_say(answer) == (say, full)
+    assert split_say(answer) == (say, full)
 
 
 def test_text_after_a_search_gets_a_space():
     blocks = [text("Prices rose"), NS(type="server_tool_use", name="web_search"), NS(type="web_search_tool_result"),
               text("by 4%."), text(" More later.")]
-    assert claude.joined(blocks) == ("Prices rose by 4%. More later.", 1)
+    assert joined(blocks) == ("Prices rose by 4%. More later.", 1)
 
 
 # Asking
 
-def test_ask():
+def reply_logged(caplog):
+    """The 'reply' line an answer logs, with its token counts."""
+    [record] = [r for r in caplog.records if getattr(r, "event", None) == "reply"]
+    return record
+
+
+def test_ask(caplog):
+    caplog.set_level(logging.INFO, logger="dispatcher")
     answer, sent = ask(QUICK, "why is <HOST-1> slow", message(text("SAY: Its disk is full.\n\nFree some space.")))
     assert (answer.say, answer.text) == ("Its disk is full.", "Free some space.")
-    assert answer.usage["input_tokens"] == 100 and answer.usage["stop_reason"] == "end_turn"
+    logged = reply_logged(caplog)
+    assert logged.input_tokens == 100 and logged.stop_reason == "end_turn"
     assert sent[0]["messages"] == [{"role": "user", "content": "why is <HOST-1> slow"}]
 
 
-def test_a_paused_search_is_resumed():
+def test_a_paused_search_is_resumed(caplog):
+    caplog.set_level(logging.INFO, logger="dispatcher")
     first = message(text("SAY: Looking"), NS(type="server_tool_use", name="web_search"), stop="pause_turn")
     second = message(NS(type="web_search_tool_result"), text("it up.\n\nDone."), cache_read=50)
     answer, sent = ask(QUICK, "q", first, second)
     assert len(sent) == 2
     assert sent[1]["messages"][0] == {"role": "user", "content": "q"}
     assert sent[1]["messages"][1]["role"] == "assistant" and sent[1]["messages"][1]["content"] == first.content
-    assert answer.say == "Looking it up." and answer.usage["searches"] == 1
-    assert answer.usage["input_tokens"] == 200 and answer.usage["cache_read_tokens"] == 50
+    logged = reply_logged(caplog)
+    assert answer.say == "Looking it up." and logged.searches == 1
+    assert logged.input_tokens == 200 and logged.cache_read_tokens == 50
 
 
 def test_a_refusal_fails():
-    with pytest.raises(claude.ClaudeError, match=r"declined to answer \(cyber\)"):
+    with pytest.raises(ClaudeError, match=r"declined to answer \(cyber\)"):
         ask(THINK, "q", message(stop="refusal", details=NS(category="cyber")))
 
 
@@ -171,7 +184,7 @@ def test_an_answer_cut_short_is_marked():
 
 
 def test_an_empty_answer_fails():
-    with pytest.raises(claude.ClaudeError, match="no answer"):
+    with pytest.raises(ClaudeError, match="no answer"):
         ask(QUICK, "q", message(stop="end_turn"))
 
 
@@ -182,12 +195,12 @@ def test_an_empty_answer_fails():
     (TypeError("Could not resolve authentication method."), "no Claude API credentials")
 ])
 def test_api_errors(error, expected):
-    with pytest.raises(claude.ClaudeError, match=expected):
+    with pytest.raises(ClaudeError, match=expected):
         ask(QUICK, "q", error)
 
 
 def test_capture_mode_saves_without_sending(tmp_path):
-    worker = claude.Claude("capture", str(tmp_path))
+    worker = Claude("capture", str(tmp_path))
     answer = asyncio.run(worker.ask(QUICK, "why is <HOST-1> slow"))
     [saved] = list(tmp_path.iterdir())
     data = json.loads(saved.read_text())
@@ -199,7 +212,7 @@ def test_capture_mode_saves_without_sending(tmp_path):
 
 def test_the_spoken_line_is_passed_on_before_the_answer_is_finished():
     full = "SAY: It's mostly **fine**.\n\nThe full answer, which goes on for quite a while after that."
-    worker = claude.Claude("forward", "unused")
+    worker = Claude("forward", "unused")
     worker.client = FakeClient(message(text(full)))
     early = []
     answer = asyncio.run(worker.ask(QUICK, "q", on_say=lambda say: early.append((say, worker.client.streams[0].streamed))))
@@ -210,64 +223,39 @@ def test_the_spoken_line_is_passed_on_before_the_answer_is_finished():
 
 def test_no_spoken_line_is_passed_on_without_a_say_line():
     early = []
-    worker = claude.Claude("forward", "unused")
+    worker = Claude("forward", "unused")
     worker.client = FakeClient(message(text("Just an answer.\nOn two lines.")))
     answer = asyncio.run(worker.ask(QUICK, "q", on_say=early.append))
     assert early == [] and answer.say == "Just an answer. On two lines."
 
 
 def test_finished_say_waits_for_the_end_of_the_line():
-    assert claude.finished_say("SAY: It's half") is None
-    assert claude.finished_say("SAY: It's half past ten.\n") == "It's half past ten."
-    assert claude.finished_say("Thinking aloud\nSAY: Yes.\nMore") == "Yes."
+    assert finished_say("SAY: It's half") is None
+    assert finished_say("SAY: It's half past ten.\n") == "It's half past ten."
+    assert finished_say("Thinking aloud\nSAY: Yes.\nMore") == "Yes."
 
-
-# The queue keeps the spoken line, and logs expected failures without a traceback
-
-def test_outcome_and_job_error(tmp_path, caplog):
-    async def answers(request):
-        return jobs.Outcome("full answer", "short answer")
-
-    async def unreachable(request):
-        raise jobs.JobError("cannot reach the Claude API")
-
-    async def main():
-        store = jobs.Jobs(str(tmp_path / "jobs.db"), {"ask": jobs.Kind(answers), "down": jobs.Kind(unreachable)}, 1)
-        store.start()
-        ok, _ = store.add("ask", "q")
-        bad, _ = store.add("down", "q")
-        while store.get(bad)["status"] != "failed":
-            await asyncio.sleep(0.01)
-        result = store.get(ok), store.get(bad)
-        await store.stop()
-        return result
-
-    ok, bad = asyncio.run(main())
-    assert (ok["result"], ok["say"]) == ("full answer", "short answer")
-    assert bad["error"] == "cannot reach the Claude API"
-    assert not any(r.exc_info for r in caplog.records if "failed" in r.getMessage())
 
 # The MEMORY: block
 
 @pytest.mark.parametrize("answer, text, memory", [
     ("Use a cable.\n\nMEMORY: Run a cable to <HOST-1>\nThe radio link is weak, so a cable it is.",
-     "Use a cable.", claude.Memory("Run a cable to <HOST-1>", "The radio link is weak, so a cable it is.")),
+     "Use a cable.", Memory("Run a cable to <HOST-1>", "The radio link is weak, so a cable it is.")),
     ("Use a cable.\n\n---\n\n**MEMORY:** Cable it\n\nSupersedes: decision 0001\n\nWired beats mesh here.\nIt's cheap.",
-     "Use a cable.", claude.Memory("Cable it", "Wired beats mesh here.\nIt's cheap.", "0001")),
-    ("Use a cable.\n\nMEMORY: Supersedes: 3\nOnly a title.", "Use a cable.", claude.Memory("Supersedes: 3", "Only a title.")),
+     "Use a cable.", Memory("Cable it", "Wired beats mesh here.\nIt's cheap.", "0001")),
+    ("Use a cable.\n\nMEMORY: Supersedes: 3\nOnly a title.", "Use a cable.", Memory("Supersedes: 3", "Only a title.")),
     ("No block here.", "No block here.", None),
     ("MEMORY: a title but no body", "MEMORY: a title but no body", None),
     ("Text.\n\nMEMORY:\nNo title.", "Text.\n\nMEMORY:\nNo title.", None)
 ])
 def test_split_memory(answer, text, memory):
-    assert claude.split_memory(answer) == (text, memory)
+    assert split_memory(answer) == (text, memory)
 
 
 def test_an_answer_carries_its_memory_but_not_in_its_text():
     reply = "SAY: Run a cable.\n\nIt's the fix.\n\nMEMORY: Cable to the garage\nSupersedes: 2\nThe link is weak."
     answer, _ = ask(QUICK, "q", message(text(reply)))
     assert answer.text == "It's the fix."
-    assert answer.memory == claude.Memory("Cable to the garage", "The link is weak.", "0002")
+    assert answer.memory == Memory("Cable to the garage", "The link is weak.", "0002")
 
 
 def test_a_cut_short_answer_keeps_no_memory():
@@ -278,8 +266,8 @@ def test_a_cut_short_answer_keeps_no_memory():
 # Follow-ups
 
 def test_history_goes_as_turns_with_a_cache_breakpoint_after_the_last_reply():
-    history = [claude.Turn("q1", "SAY: a1\n\nmore 1"), claude.Turn("q2", "SAY: a2\n\nmore 2")]
-    body = claude.build(QUICK, "q3", background="bg", history=history, earlier="Earlier: q0")
+    history = [Turn("q1", "SAY: a1\n\nmore 1"), Turn("q2", "SAY: a2\n\nmore 2")]
+    body = build(QUICK, "q3", background="bg", history=history, earlier="Earlier: q0")
     assert body["messages"] == [
         {"role": "user", "content": [{"type": "text", "text": "bg", "cache_control": {"type": "ephemeral"}},
                                      {"type": "text", "text": "Earlier: q0\n\nq1"}]},
@@ -288,5 +276,5 @@ def test_history_goes_as_turns_with_a_cache_breakpoint_after_the_last_reply():
         {"role": "assistant", "content": [{"type": "text", "text": "SAY: a2\n\nmore 2", "cache_control": {"type": "ephemeral"}}]},
         {"role": "user", "content": "q3"}
     ]
-    plain = claude.build(QUICK, "q2", history=[claude.Turn("q1", "a1")])["messages"]
+    plain = build(QUICK, "q2", history=[Turn("q1", "a1")])["messages"]
     assert plain[0] == {"role": "user", "content": [{"type": "text", "text": "q1"}]} and plain[-1] == {"role": "user", "content": "q2"}

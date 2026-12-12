@@ -1,4 +1,5 @@
-"""Gateway tests. Every name, address and number here is made up."""
+"""The redaction gateway, and the private files it works from. Every name, address and number here is made
+up."""
 
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
@@ -6,7 +7,10 @@ import json, os
 
 import pytest
 
-from gateway import Gateway, GatewayError, looks_random
+from dispatcher.privacy import PrivacyGatewayError
+from dispatcher.privacy.files import read_learned, save_learned
+from dispatcher.privacy.gateway import PrivacyGateway
+from dispatcher.privacy.patterns import looks_random
 
 TERMS = """
 identifiers:
@@ -26,7 +30,7 @@ ignore:
 @pytest.fixture
 def gw(tmp_path):
     (tmp_path / "terms.yaml").write_text(TERMS)
-    return Gateway(str(tmp_path))
+    return PrivacyGateway(str(tmp_path))
 
 
 def redact(gw, text):
@@ -60,14 +64,14 @@ def test_longest_term_wins(gw):
 
 def test_placeholders_are_stable_across_calls_and_restarts(gw, tmp_path):
     first = gw.redact("fileserver then render-box")
-    again = Gateway(str(tmp_path)).redact("render-box then fileserver")
+    again = PrivacyGateway(str(tmp_path)).redact("render-box then fileserver")
     assert first.text == "<HOST-1> then <HOST-2>"
     assert again.text == "<HOST-2> then <HOST-1>"
 
 
 def test_ignored_words_are_kept(tmp_path):
     (tmp_path / "terms.yaml").write_text("identifiers:\n  device: [Light, Sunroom Light]\nignore: [light]")
-    gw = Gateway(str(tmp_path))
+    gw = PrivacyGateway(str(tmp_path))
     assert redact(gw, "turn on the Light in the Sunroom Light") == "turn on the Light in the <DEVICE-1>"
 
 
@@ -149,7 +153,7 @@ def test_architecture_terms_are_reported_not_replaced(gw):
 
 def test_architecture_inside_an_identifier_is_not_reported(tmp_path):
     (tmp_path / "terms.yaml").write_text("identifiers:\n  host: [Home Assistant Box]\narchitecture: [Home Assistant]")
-    out = Gateway(str(tmp_path)).redact("restart Home Assistant Box")
+    out = PrivacyGateway(str(tmp_path)).redact("restart Home Assistant Box")
     assert out.text == "restart <HOST-1>"
     assert out.architecture == []
 
@@ -204,8 +208,8 @@ def test_terms_are_reread_when_they_change(gw, tmp_path):
 # Failing closed
 
 def test_missing_terms_file_fails(tmp_path):
-    with pytest.raises(GatewayError, match="doesn't exist"):
-        Gateway(str(tmp_path)).redact("hello")
+    with pytest.raises(PrivacyGatewayError, match="doesn't exist"):
+        PrivacyGateway(str(tmp_path)).redact("hello")
 
 
 @pytest.mark.parametrize("content, message", [
@@ -219,29 +223,29 @@ def test_missing_terms_file_fails(tmp_path):
 ])
 def test_bad_terms_fail(tmp_path, content, message):
     (tmp_path / "terms.yaml").write_text(content)
-    with pytest.raises(GatewayError, match=message):
-        Gateway(str(tmp_path)).redact("hello")
+    with pytest.raises(PrivacyGatewayError, match=message):
+        PrivacyGateway(str(tmp_path)).redact("hello")
 
 
 def test_terms_deleted_after_loading_fails(gw, tmp_path):
     gw.redact("hello")
     (tmp_path / "terms.yaml").unlink()
-    with pytest.raises(GatewayError):
+    with pytest.raises(PrivacyGatewayError):
         gw.redact("hello")
 
 
 def test_bad_map_file_fails(tmp_path):
     (tmp_path / "terms.yaml").write_text(TERMS)
     (tmp_path / "placeholders.json").write_text('{"not a placeholder": "x"}')
-    with pytest.raises(GatewayError, match="must map placeholders"):
-        Gateway(str(tmp_path))
+    with pytest.raises(PrivacyGatewayError, match="must map placeholders"):
+        PrivacyGateway(str(tmp_path))
 
 
 def test_unsaveable_map_fails_and_forgets(gw, tmp_path, monkeypatch):
     def broken(*args):
         raise OSError("disk full")
     monkeypatch.setattr(os, "replace", broken)
-    with pytest.raises(GatewayError, match="cannot save"):
+    with pytest.raises(PrivacyGatewayError, match="cannot save"):
         gw.redact("fileserver")
     assert gw.placeholders == {}
 
@@ -250,7 +254,7 @@ def test_unexpected_errors_become_gateway_errors(gw, monkeypatch):
     def broken(text):
         raise KeyError("bug")
     monkeypatch.setattr(gw, "choose", broken)
-    with pytest.raises(GatewayError, match="redaction failed: KeyError"):
+    with pytest.raises(PrivacyGatewayError, match="redaction failed: KeyError"):
         gw.redact("fileserver")
 
 def test_punctuation_next_to_names(gw):
@@ -259,3 +263,64 @@ def test_punctuation_next_to_names(gw):
 
 def test_multiline_and_unicode(gw):
     assert redact(gw, "Grüße an Robin\n— Sunroom ✓") == "Grüße an <PERSON-1>\n— <ROOM-1> ✓"
+
+
+def test_several_texts_are_redacted_in_one_pass(gw):
+    (question, answer), out = gw.redact_parts("is fileserver up", "Robin says\x00 yes")
+    assert (question, answer) == ("is <HOST-1> up", "<PERSON-1> says yes")
+    assert out.replaced == {"<HOST-1>": "fileserver", "<PERSON-1>": "Robin"}
+
+
+# Names learned from Home Assistant
+
+def test_learned_names_are_saved_with_when(tmp_path):
+    path = str(tmp_path / "learned.json")
+    save_learned(path, {"room": ["Sunroom"]})
+    assert read_learned(path) == {"room": ["Sunroom"]}
+    assert json.loads(open(path).read())["learned"]
+    assert not (tmp_path / "learned.json.tmp").exists()
+
+
+def learning(tmp_path, learned, terms="identifiers:\n  person: [Robin]\nignore: [Lamp]"):
+    (tmp_path / "terms.yaml").write_text(terms)
+    if learned is not None:
+        save_learned(str(tmp_path / "learned.json"), learned)
+    return PrivacyGateway(str(tmp_path))
+
+
+def test_learned_names_are_replaced(tmp_path):
+    gw = learning(tmp_path, {"room": ["Sunroom"], "entity": ["light.robin_lamp"]})
+    out = gw.redact("is light.robin_lamp on in the Sunroom")
+    assert out.text == "is <ENTITY-1> on in the <ROOM-1>"
+    assert gw.terms.learned == 2
+
+
+def test_ignore_applies_to_learned_names(tmp_path):
+    gw = learning(tmp_path, {"device": ["Lamp"]})
+    assert gw.redact("the Lamp").text == "the Lamp"
+
+
+def test_terms_win_over_learned_duplicates(tmp_path):
+    gw = learning(tmp_path, {"room": ["robin"]})
+    assert gw.redact("Robin").text == "<PERSON-1>"
+    assert gw.terms.learned == 0
+
+
+def test_no_learned_file_is_fine(tmp_path):
+    gw = learning(tmp_path, None)
+    assert gw.redact("Robin").text == "<PERSON-1>"
+
+
+def test_a_malformed_learned_file_fails_closed(tmp_path):
+    gw = learning(tmp_path, None)
+    (tmp_path / "learned.json").write_text('{"identifiers": {"room": "Sunroom"}}')
+    with pytest.raises(PrivacyGatewayError, match="list of strings"):
+        gw.redact("hello")
+
+
+def test_new_learned_names_are_picked_up(tmp_path):
+    gw = learning(tmp_path, {"room": ["Sunroom"]})
+    assert gw.redact("Attic").text == "Attic"
+    save_learned(str(tmp_path / "learned.json"), {"room": ["Sunroom", "Attic"]})
+    os.utime(tmp_path / "learned.json", (1, 1))
+    assert gw.redact("Attic").text == "<ROOM-1>"

@@ -1,0 +1,127 @@
+"""The service's API and metrics, and what goes to Claude from the notes, end to end against a fake Home
+Assistant, in capture mode. All names are made up."""
+
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
+
+import logging, os, time
+
+from dispatcher.claude.answer import Answer, Memory
+from dispatcher.service.api import Api
+from support import answered, projects, request, run_dispatcher, sent, until
+
+
+def test_metrics_show_announcing(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        connected = (await Api(d).metrics(request())).text or ""
+        (tmp_path / "targets.yaml").write_text("sinks: nope")
+        os.utime(tmp_path / "targets.yaml", (1, 1))
+        broken = (await Api(d).metrics(request())).text or ""
+        return connected, broken
+
+    connected, broken = run_dispatcher(tmp_path, body)
+    assert "dispatcher_ha_connected 1" in connected and "dispatcher_targets_ready 1" in connected
+    assert "dispatcher_targets_ready 0" in broken
+    assert '# HELP dispatcher_jobs Jobs in the database, by status.\n# TYPE dispatcher_jobs gauge\ndispatcher_jobs{status="queued"} 0' in connected
+
+
+def test_a_job_can_name_a_project(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        good = await Api(d).add_job(request({"kind": "echo", "request": "hi", "project": "homelab"}))
+        bad = await Api(d).add_job(request({"kind": "echo", "request": "hi", "project": "nope"}))
+        return good.status, d.jobs.get(1)["project"], bad.status, answered(bad)["error"]
+
+    good, project, bad, error = run_dispatcher(tmp_path, body)
+    assert (good, project, bad) == (202, "homelab", 400)
+    assert "no project 'nope'" in error
+
+
+# Briefing from the notes
+
+def test_a_job_in_a_project_is_briefed_from_its_notes(tmp_path, caplog):
+    folder = tmp_path / "notes" / "homelab"
+    (folder / "decisions").mkdir(parents=True)
+    (folder / "state.md").write_text("Robin looks after the backups.")
+    (folder / "decisions" / "0001-nightly-backups.md").write_text(
+        "---\nproject: homelab\ndate: 2026-12-04\nstatus: accepted\n---\n# Back up nightly\n\nBackups run at two.")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        d.args.state_budget = 10
+        job_id, _ = d.jobs.add("quick", "when do backups run", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        plain, _ = d.jobs.add("quick", "when do backups run")
+        await until(lambda: d.jobs.get(plain)["status"] == "done")
+        return sent(tmp_path)
+
+    (background, text), plain = run_dispatcher(tmp_path, body)
+    assert plain.startswith("It's ") and plain.endswith(".\n\nwhen do backups run")  # no project, no brief
+    assert background == {"type": "text", "cache_control": {"type": "ephemeral"},
+                          "text": "Background on the project homelab, as it stands now:\n\n<PERSON-1> looks after the backups."}
+    assert text["text"].startswith("It's ")
+    assert "\n\nDecisions made before in homelab that may bear on this:\n\nDecision 0001" in text["text"]
+    assert text["text"].endswith("The question:\n\nwhen do backups run")
+    assert "homelab's notes had 1 real name(s) in them" in caplog.text
+    assert "homelab/state.md is 30 characters, over its budget of 10" in caplog.text
+
+
+def test_a_job_whose_notes_are_broken_goes_without_them(tmp_path, caplog):
+    (tmp_path / "notes" / "homelab" / "decisions").mkdir(parents=True)
+    (tmp_path / "notes" / "homelab" / "decisions" / "0001-bad.md").write_text("no frontmatter")
+
+    async def body(d, fake):
+        job_id, _ = d.jobs.add("quick", "when do backups run", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        return sent(tmp_path)
+
+    [sent_text] = run_dispatcher(tmp_path, body)
+    assert sent_text.endswith("\n\nwhen do backups run")
+    assert "goes without its notes: homelab/decisions/0001-bad.md" in caplog.text
+
+
+# What answers leave in the notes
+
+def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplog):
+    projects(tmp_path, "homelab")
+    caplog.set_level(logging.INFO)
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+
+        async def answering(route, text, **given):
+            return Answer("Run a cable.", "It's the fix.", Memory("Cable for <HOST-1>", "Robin will run it.", None))
+        d.claude.ask = answering
+        job_id, _ = d.jobs.add("quick", "fix it", project="homelab")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        loose, _ = d.jobs.add("quick", "fix it")
+        await until(lambda: d.jobs.get(loose)["status"] == "done")
+        return d.jobs.get(job_id)["result"], d.jobs.get(loose)["result"]
+
+    result, loose = run_dispatcher(tmp_path, body)
+    assert result == "It's the fix.\n\n*(Proposed as decision homelab/0001-cable-for-host-1.md, for review.)*"
+    assert loose == "It's the fix."  # no project, so nothing kept
+    written = (tmp_path / "notes" / "homelab" / "decisions" / "0001-cable-for-host-1.md").read_text()
+    assert "status: proposed\nproposed_by: job 1\n" in written
+    assert written.endswith("# Cable for <HOST-1>\n\n<PERSON-1> will run it.")  # a name that slipped in is redacted
+    assert "job 2 proposed a decision but has no project" in caplog.text
+
+
+def test_each_answer_is_added_to_the_day_s_conversation_log(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        first, _ = d.jobs.add("quick", "why is Robin's sky blue")
+        await until(lambda: d.jobs.get(first)["status"] == "done")
+        d.args.conversations = False
+        second, _ = d.jobs.add("quick", "not logged")
+        await until(lambda: d.jobs.get(second)["status"] == "done")
+        folder = tmp_path / "notes" / "conversations"
+        return [(f.name, f.read_text()) for f in folder.iterdir()], (tmp_path / "private" / "placeholders.json").read_text()
+
+    logs, placeholders = run_dispatcher(tmp_path, body)
+    assert len(logs) == 1 and logs[0][0] == f"{time.strftime('%Y-%m-%d')}.md"
+    assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue\n\n**Claude:** " in logs[0][1]
+    assert "Robin" not in logs[0][1] and "not logged" not in logs[0][1] and "Robin" in placeholders

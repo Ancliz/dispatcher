@@ -1,0 +1,105 @@
+"""Dispatcher: makes the service's parts and wires them together, and starts and stops them."""
+
+import argparse, asyncio, logging, os
+
+from dispatcher.claude.client import Claude
+from dispatcher.claude.prompt import Route
+from dispatcher.house.house import House
+from dispatcher.jobs.kinds import echo
+from dispatcher.jobs.store import Jobs, now_iso
+from dispatcher.notes.index import Index
+from dispatcher.notes.repo import Notes
+from dispatcher.privacy import PrivacyGatewayError
+from dispatcher.privacy.gateway import PrivacyGateway
+from dispatcher.service.kinds import Asker, redacting
+from dispatcher.service.learning import Learner
+from dispatcher.service.projects import Projects
+from dispatcher.voice.commands import Voice
+
+log = logging.getLogger("dispatcher")
+
+
+def has_credentials() -> bool:
+    """Whether the Claude API has a key or token to use."""
+    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+
+
+class Dispatcher:
+    """Make it inside the event loop; `args` are the options cli/serve.py takes."""
+
+    def __init__(self, args: argparse.Namespace):
+        self.args = args
+        self.started = now_iso()
+        os.makedirs(args.data, exist_ok=True)
+        log.info("data in %s", args.data)
+        self.private = os.path.join(args.data, "private")  # the gateway's private files
+        self.gateway: PrivacyGateway | None = None
+        self.gateway_error: str | None = None
+        try:
+            self.ready_gateway()
+        except PrivacyGatewayError:
+            pass  # logged; the service still runs, and workers that send will refuse to
+
+        self.claude = Claude(args.mode, os.path.join(args.data, "captures"))
+        routes = [Route("quick", args.quick_model, args.quick_effort, 16000, args.search_uses, False),
+                  Route("think", args.think_model, args.think_effort, 64000, args.search_uses, args.fallbacks)]
+        if args.mode == "capture":
+            log.warning("capture mode: Claude requests are saved to data/captures, not sent")
+        elif not has_credentials():
+            log.warning("ANTHROPIC_API_KEY isn't set, so quick and think jobs will fail")
+        for route in routes:
+            log.info("%s: %s at %s effort, %s", route.name, route.model, route.effort,
+                     f"up to {route.search_uses} web search(es)" if route.search_uses > 0 else "no web search")
+
+        self.notes = Notes(args.notes)
+        self.index = Index(self.notes, os.path.join(args.data, "notes.db"))
+        # The kinds and the finished jobs' announcer need the store, so they're given to it once made
+        self.jobs = Jobs(os.path.join(args.data, "jobs.db"), {}, args.concurrency)
+        self.house = House(args, self.jobs, self.notes.projects)
+        self.jobs.on_finish = self.house.answers.finished
+        asker = Asker(args, self.ready_gateway, self.claude, self.jobs, self.notes, self.index, self.house.answers.follow_up)
+        self.jobs.kinds.update({"echo": echo(args.echo_seconds), "redact": redacting(self.ready_gateway),
+                                **{route.name: asker.kind(route) for route in routes}})
+        self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
+        self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create)
+        self.learner = Learner(args.ha_url, args.ha_token, os.path.join(self.private, "learned.json"), args.learn_hours)
+        self.learning: asyncio.Task[None] | None = None
+
+    def ready_gateway(self) -> PrivacyGateway:
+        """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing
+        may be sent. A change between working and not is logged once, not on every call."""
+        try:
+            if self.gateway is None:
+                self.gateway = PrivacyGateway(self.private)
+            self.gateway.load()
+        except PrivacyGatewayError as err:
+            if str(err) != self.gateway_error:
+                log.error("the redaction gateway can't run, so nothing can be sent to Claude: %s", err,
+                          extra={"event": "gateway_error", "reason": str(err)})
+            self.gateway_error = str(err)
+            raise
+        if self.gateway_error is not None:
+            log.info("the redaction gateway works again", extra={"event": "gateway_ok"})
+            self.gateway_error = None
+        return self.gateway
+
+    async def start(self) -> None:
+        """Start the workers, and follow Home Assistant and learn its names, if HA_URL and HA_TOKEN are set."""
+        self.jobs.start()
+        if not (self.args.ha_url and self.args.ha_token):
+            log.info("not learning names from Home Assistant or announcing: HA_URL and HA_TOKEN aren't both set")
+            return
+        if self.args.learn_hours <= 0:
+            log.info("not learning names from Home Assistant: DISPATCH_LEARN_HOURS is 0")
+        else:
+            self.learning = asyncio.create_task(self.learner.run(), name="learner")
+        self.house.start()
+
+    async def stop(self) -> None:
+        if self.learning:
+            self.learning.cancel()
+            await asyncio.gather(self.learning, return_exceptions=True)
+        await self.house.stop_watching()
+        await self.jobs.stop()
+        await self.house.stop()
+        await self.claude.close()

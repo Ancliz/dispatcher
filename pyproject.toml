@@ -1,3 +1,23 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+# Installed into .venv with 'pip install -e .' (environment.yml does it), for the dispatcher command
+[project]
+name = "dispatcher"
+requires-python = ">=3.13"
+dynamic = ["version", "dependencies"]
+
+[project.scripts]
+dispatcher = "dispatcher.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "dispatcher.service.VERSION"}
+dependencies = {file = ["requirements.txt"]}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.pytest.ini_options]
 pythonpath = ["src"]
 testpaths = ["tests"]
@@ -6,9 +26,10 @@ testpaths = ["tests"]
 # Everything is checked normally. The modules where a type bug could leak data, send something
 # wrong to Claude, or speak in the wrong place, are checked strictly
 include = ["src", "tests"]
-strict = ["src/gateway.py", "src/homeassistant.py", "src/claude.py", "src/announce.py", "src/notes.py"]
+strict = ["src/dispatcher/privacy", "src/dispatcher/homeassistant", "src/dispatcher/claude", "src/dispatcher/notes",
+          "src/dispatcher/announce"]
 # Shared unchanged with the other services, so it's left as it is
-ignore = ["src/logsetup.py"]
+ignore = ["src/dispatcher/logsetup.py"]
 extraPaths = ["src"]
 venvPath = "."
 venv = ".venv"

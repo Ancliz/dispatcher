@@ -1,0 +1,154 @@
+# Asking by voice
+
+[homeassistant/config/](../homeassistant/config/) has the Home Assistant side: a package with the override dropdown,
+one REST command, scripts and intent scripts, and the sentences. The dispatcher decides what to say;
+Home Assistant only passes each command on and speaks the answer.
+
+1. Add the dispatcher's address to Home Assistant's `secrets.yaml`:
+   ```yaml
+   dispatcher_voice_url: http://<the dispatcher's host>:11437/voice
+   ```
+2. Copy [homeassistant/config/packages/claude.yaml](../homeassistant/config/packages/claude.yaml) to `packages/` in
+   Home Assistant's config folder, and load packages from `configuration.yaml` if you don't already:
+   ```yaml
+   homeassistant:
+     packages: !include_dir_named packages
+   ```
+   The package defines `input_select.claude_updates_to` and `input_select.claude_project`. If you
+   made either in the UI, delete it first, or the YAML one gets a `_2` suffix.
+3. Copy [homeassistant/config/custom_sentences/en/claude.yaml](../homeassistant/config/custom_sentences/en/claude.yaml)
+   to `custom_sentences/en/` in the config folder.
+4. Restart Home Assistant.
+5. In Settings → Voice assistants, turn on **Prefer handling commands locally** for your assistant,
+   so these sentences match before the language model sees them. To let the language model hand
+   questions to Claude by itself, expose `script.ask_claude` and `script.claude_answer` on the
+   Expose tab, and see [Without saying "ask Claude"](#without-saying-ask-claude). Expose
+   `script.claude_pick_project` too, so a bare project name answers "which project is that about?", and
+   `script.claude_create_project`, so it can make a project when you ask in your own words.
+
+| Say | Does |
+| --- | --- |
+| "Ask Claude {question}" | Asks the quick model and acknowledges it ("On it", "Will do, sir" and so on), then the answer follows; or says it's held and why |
+| "Ask Claude to think about {question}" | Asks the bigger model, and says it's asked; the answer is announced |
+| "What did Claude say?" | Repeats the last answer, and says if a newer question is still waiting |
+| "Send it anyway" | Sends the newest held question; a quick one's answer follows like any other |
+| "Cancel that" | Cancels the newest question that hasn't finished |
+| "Send updates to {sink or room}" | Sets the override; "the" in front is fine |
+| "Follow me" | Clears the override |
+| "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
+| "Create a project called {name}", "make a new {name} project" | Makes the project in the notes repo, with a `state.md` to start it, and puts new questions in it; a name with a real name in it is refused |
+| "Let's talk", "keep listening" | Turns conversation mode on: the satellite keeps listening after every reply (see [Conversation mode](#conversation-mode)) |
+| "That's all", "stop listening", "we're done" | Turns conversation mode off |
+| "The {project} one", "neither of them" | Answers "which project is that about?" |
+| "Claude, tell me more", "follow up with Claude, {question}" | Continues the last answer's conversation, in its project |
+
+The acknowledgement plays at once: each is fixed text, so Home Assistant caches its speech after its first use. The answer follows
+as soon as Claude has written its spoken line, which comes first, without the announcement chime and
+once the satellite has finished the acknowledgement (it waits at most 15 seconds). The full answer
+finishes in the background and isn't announced again. If the question fails, that's said instead.
+
+"Claude" is also matched as "Claud" and "Clyde", which speech-to-text tends to hear. If the
+dispatcher can't be reached, the assistant says so.
+
+The override is remembered: Home Assistant puts a YAML dropdown back to its first option when it
+restarts, so the dispatcher sets it back to the last choice once it has filled the options again.
+A choice made in Home Assistant's UI counts too.
+
+## Without saying "ask Claude"
+
+The local language model can pass anything that isn't about the house to Claude by itself, so you
+just say what you want. It needs `script.ask_claude` exposed, and lines like these at the start of
+the conversation agent's instructions (Settings → Voice assistants → the agent → Instructions):
+
+```text
+You work with Claude, a more capable assistant outside the house.
+You handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
+Everything else goes to Claude: call script__ask_claude with exactly what the user said, then say only what it returns, never an answer of your own as well. That includes every question about the world, the weather and forecasts (the house has none), facts, advice, recommendations, jokes, stories, poems, plans, anything technical, anything about projects or what was decided before, and follow-ups to what Claude answered. Do this even when you think you know the answer. The general knowledge questions mentioned further down go to Claude too.
+If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
+For example, all of these go to Claude: "why does my container keep restarting", "should I water the garden today", "what's the network project up to", "remind me what we decided about the shed", "which one would you use", "tell me a joke".
+Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said. Never call it after script__ask_claude: Claude's new answer is spoken by itself when it's ready.
+To create, make or start a project (a folder in Claude's memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
+Every reply is read aloud by text-to-speech, so write only plain spoken sentences: no markdown, bold, headings, bullet or numbered lists, tables, emoji, links or code. Write symbols, units and abbreviations the way they're said ("twenty degrees", "per cent", "kilometres an hour", "for example"), and turn what would be a list into a sentence.
+```
+
+Take out any line telling it to answer general questions or tell jokes itself. Most lines are
+there for a mistake qwen3.5:4b made without them: answering itself, rewording the question, saying
+something was "one for Claude" without passing it on, or looking for a forecast among the devices.
+The last is for what it says itself: qwen3.5-35b-a3b, answering with local only on, wrote 150 to 200
+words with bold and lists, which text-to-speech reads badly. It doesn't limit how long an answer is.
+"Ask Claude ..." still goes straight to Claude, for when it gets one wrong.
+
+[tools/route_check.py](../tools/route_check.py) shows where a list of sentences would go, with the
+instructions as they are or with ones you're trying. It replays Home Assistant's exact request
+through ollama-primer, and only reads the model's first choice, so nothing in the house changes.
+With the lines above, qwen3.5:4b routed 112 of 118 sentences (house and not, each run twice) as
+expected; the misses were easy questions it answered itself. At temperature 0.2 it was 116 of 118,
+missing only the weather, where it offers to ask Claude instead. qwen3.5-35b-a3b, which the house
+uses now, routed 70 of 70 (35 sentences, each run twice).
+
+Handing a question over costs time before the acknowledgement is heard. Measured with
+qwen3.5-35b-a3b on llama.cpp (December 2026), from when you stop speaking: about a second for
+speech to text, 2 to 4 s for the model to call `ask_claude`, about 1.5 s for it to say the reply,
+and about a second for the first audio, so 5.5 to 7.5 s in all, against about 2 s for "Ask Claude
+...", which skips the model. A quick answer follows about 10 s after you stop; a `think` one takes
+30 s or more.
+
+`POST /voice` is what the scripts call. It always answers 200 with `{"speech": ...}`, because
+Home Assistant's REST command can't read the body of an error answer. Once a question is queued it
+adds a `note`, which `claude_voice` passes to the local model but never speaks: that Claude will
+answer aloud by itself, so say only the speech and call no other tools. Without it, qwen3.5-35b-a3b
+fetched Claude's answer or asked again in 9 to 12 of 32 replies (`route_check.py --reply`); with it,
+in none:
+
+```sh
+curl -X POST localhost:11437/voice -d '{"action": "ask", "request": "why is my NAS loud", "think": false}'
+curl -X POST localhost:11437/voice -d '{"action": "latest"}'     # also approve, cancel and follow
+curl -X POST localhost:11437/voice -d '{"action": "updates", "target": "the lounge"}'
+```
+
+`POST /override {"target": ...}` sets the override for anything else, with the same loose
+matching, and answers `{"option": ..., "follow": ...}`, or 404 if nothing matches.
+
+## Local only
+
+While `input_boolean.claude_local_only` ("Local only") is on, nothing is sent to Claude. A question
+that would have gone to Claude gets "Local only is on, so Claude wasn't asked.", and the local model
+gets a note to answer it itself instead. Following up, picking a project for a held question and
+sending a held one are refused the same way. Repeating Claude's last answer, cancelling and choosing
+where answers go still work. Turn it on from a dashboard, an automation, or by voice if you expose it
+to Assist. It's off when first added, and the dispatcher reads it when it connects to Home Assistant
+and follows it from then on; `DISPATCH_LOCAL_ENTITY` names another switch, or none.
+
+## Conversation mode
+
+While `input_boolean.claude_conversation` is on, you can keep talking without the wake word: each
+time the satellite you last spoke to finishes a reply, its own or Claude's, the dispatcher has it
+listen again (`assist_satellite.start_conversation`, opened with a tenth of a second of silence it
+serves at `/sounds/listening.wav`). Speaking to another satellite moves the listening there. "Let's
+talk" turns it on and "that's all" off, or flip the switch in Home Assistant; after
+`DISPATCH_TALK_MINUTES` (3) without anything said, or if a satellite can't be asked to listen, the
+dispatcher turns it off.
+
+It needs `DISPATCH_URL`, the address satellites reach the dispatcher at. A listen that hears
+nothing ends with the satellite's "pipeline ended" sound, so give the satellite a silent one, or it
+chirps every few seconds; for linux-voice-assistant, put a short silent file in its custom sounds
+and set `PIPELINE_ENDED_SOUND=/app/sounds/custom/<file>` in its `.env`.
+
+Between one listen and the next the microphone is closed for about a second (measured at 0.8 s from
+the call to the satellite streaming again, plus the moment it takes to notice the satellite has gone
+quiet), so the first word or two said in that time can be lost. The wake word still works then.
+
+## Follow-ups
+
+"Claude, tell me more" or "follow up with Claude, what about Cat5e" continues the conversation of the
+last answered question: the same thread, project and kind (`quick` or `think`). Claude gets the last
+two exchanges in full, exactly as they were sent and answered (redacted), and the questions and
+spoken lines of up to ten before them, as a short summary. A cache breakpoint goes after the latest
+reply, so a run of follow-ups reuses it. Claude's name is needed: a bare "tell me more" would also
+catch follow-ups meant for the local language model. `POST /jobs` with `"thread"` does the same for
+anything else.
+
+A question asked within five minutes of Claude's last answer carries on its conversation too, since
+the language model passes on a follow-up such as "and the other one?" as it was said. It starts a
+new conversation instead if it's clearly about another project, or the project dropdown says
+otherwise.

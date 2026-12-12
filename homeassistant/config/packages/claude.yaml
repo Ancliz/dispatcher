@@ -1,5 +1,5 @@
 # Asking Claude by voice through the dispatcher. Copy to packages/ in Home Assistant's config folder
-# (see the README), and add the dispatcher's address to secrets.yaml:
+# (see docs/voice.md), and add the dispatcher's address to secrets.yaml:
 #   dispatcher_voice_url: http://<the dispatcher's host>:11437/voice
 # The dispatcher decides what to say; these only pass the command on and speak its answer.
 

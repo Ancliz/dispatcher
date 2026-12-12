@@ -22,7 +22,7 @@ services:
     volumes:
       # Jobs, private term lists and file logs
       - ./data:/data
-      # The notes repo (see 'dispatcher.py notes init'). Writable, for decisions proposed by answers
+      # The notes repo (see 'dispatcher notes init'). Writable, for decisions proposed by answers
       - ${NOTES_DIR:-../memory}:/notes
       # The host's timezone, so job timestamps are in local time
       - /etc/localtime:/etc/localtime:ro

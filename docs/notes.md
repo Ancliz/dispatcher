@@ -1,0 +1,95 @@
+# Notes
+
+A separate git repo, `memory/` beside this project by default, holds what Claude should know about each project:
+
+    <project>/state.md                       where the project stands now
+    <project>/decisions/NNNN-slug.md         one decision each, with YAML frontmatter
+    <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day
+    conversations/YYYY-MM-DD.md              the same for questions in no project
+
+A project is a top-level folder with a `state.md` or a `decisions` folder, so other folders, such as
+Obsidian's attachments, are left alone.
+
+The **Claude project** dropdown in Home Assistant lists the project folders (checked every minute),
+with **Automatic** (the default) and **No project**. Set it by voice ("switch Claude to the homelab
+project") or in Home Assistant. Like the override, the choice is put back after Home Assistant
+restarts. Set to a project, every question asked by voice goes in it. On Automatic, each question's
+project is worked out on this machine, with nothing extra sent anywhere:
+
+1. **Named:** a question naming a project goes in it. "Home lab", "home-lab" and "homelab" all
+   name `homelab`.
+2. **From the notes:** otherwise, the project whose `state.md` and accepted decisions share the most
+   words with the question, if at least two (a placeholder such as `<HOST-1>` counts twice, being
+   specific; short and common words don't count).
+3. **Carrying on:** otherwise, a question that says "continue", "carry on", "keep going", "next
+   step", "where were we" and the like goes in the last question's project, if it was asked in the
+   last 6 hours.
+
+If two projects are named, or the runner-up shares at least 60% as much as the best, it's ambiguous,
+so it asks. The reply is "Hold on.", then the satellite asks "Is that about homelab or networking?"
+and listens without the wake word. Answer "the homelab one", or "neither of them" for no project; a
+bare "homelab" goes to the language model, which passes it on through `script.claude_pick_project`.
+Nothing is sent to Claude until you answer, "cancel that" drops the question, and it's forgotten
+after 3 minutes. Without a satellite to ask on, the reply asks instead, and you answer "the homelab
+one" with the wake word.
+
+A `quick` or `think` question in a project goes to Claude with a brief: the project's `state.md`,
+then the accepted decisions that best match the question (up to five, each cut at 2,000 characters),
+then the question. `state.md` comes first with a cache breakpoint after it, so questions in the same
+project reuse it until it changes. It goes with every question, so keep it short: over
+`DISPATCH_STATE_BUDGET` characters (8,000, about 2,000 tokens) logs a warning. The brief is redacted
+again before it's sent, since an edit that hasn't been committed hasn't been through the hook; a real
+name found there is replaced and logged as a warning. If the notes can't be read, the question goes
+without them and a warning says why.
+
+Notes hold **only redacted text**, with placeholders such as `<HOST-1>` for real names, so they can be
+sent as they are. A pre-commit hook runs the gateway over what's staged: it refuses a commit with a
+real name in it (folder and file names included), saying which placeholder to write instead, and
+warns about architecture terms. To make the repo, with its README, `.gitignore` and hook (it commits
+nothing):
+
+```sh
+.venv/bin/dispatcher notes init              # --notes DIR for somewhere else
+.venv/bin/dispatcher notes check FILE...     # what the hook does, for any files
+.venv/bin/dispatcher notes redact FILE...    # put the placeholders in, in place
+.venv/bin/dispatcher restore homelab/state.md   # read it with the real names
+.venv/bin/dispatcher notes search homelab "when do backups run"
+.venv/bin/dispatcher notes proposed           # decisions from answers, waiting for review
+```
+
+Running `notes init` again leaves the repo alone and rewrites only the hook, which is how an existing
+repo picks up a change to it.
+
+A decision's frontmatter has `project`, `date`, `status` (`accepted`, `superseded` or `proposed`)
+and, when superseded, `superseded_by` with the newer decision's file name. Only accepted decisions
+are given to Claude or used to work out a project; superseded ones are kept for the record.
+
+When a question in a project settles something, Claude ends its answer with a `MEMORY:` block, and
+the dispatcher writes it as the project's next decision with `status: proposed`, uncommitted. It's
+written as Claude wrote it, with placeholders, and redacted once more in case. The answer itself says
+"Proposed as decision network/0003-..., for review", and the block isn't read aloud. If it would
+replace an earlier decision, it says so with a link, and `supersedes` in its frontmatter; the earlier
+one is left as it is. To review: `notes proposed` lists them, or look at `git status` in the repo.
+Accept one by setting its `status` to `accepted` (and marking any decision it replaces `superseded`,
+with `superseded_by`), then commit; reject one by deleting it. A question without a project keeps
+nothing. Link notes with standard Markdown (`[foo](0007-foo.md)`), not
+`[[wikilinks]]`, so links work everywhere.
+
+The Markdown files are the truth. Search uses a full-text index in `data/notes.db`, rebuilt from them
+whenever a decision is added, removed or edited, so it can be deleted at any time. A malformed
+decision stops the index being rebuilt, and the error names the file.
+
+The repo can be opened as an Obsidian vault for reading and review; Obsidian's window layout is
+gitignored. To read it on the phone, sync it with git or Syncthing rather than Obsidian Sync.
+
+## Conversation logs
+
+Every question Claude answers is added to the day's log: in the project's own `conversations/`
+folder, or the top-level `conversations/` for a question in no project (or whose project has since
+been renamed). The exchanges of one conversation (a thread, so including follow-ups) go under one
+heading with its time and number; a later question in an earlier conversation gets a new heading. Each exchange is the question and Claude's spoken line, with the full answer folded
+away in an Obsidian callout. Like the rest of the notes it's redacted, so it shows placeholders;
+`restore` puts the names back for reading. The commit hook still refuses a real name in a log, but
+doesn't warn about architecture terms there, since each was approved when it was sent. Only
+questions that reach Claude are logged: the local language model's own replies never pass through
+the dispatcher. `DISPATCH_CONVERSATIONS=0` turns the logs off.

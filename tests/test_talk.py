@@ -4,7 +4,8 @@ import asyncio, io, time, wave
 
 import pytest
 
-import homeassistant, talk
+from dispatcher.homeassistant import HomeAssistantError
+from dispatcher.house import talk
 
 SWITCH = "input_boolean.claude_conversation"
 CLIP = "http://dispatcher:11437/sounds/listening.wav"
@@ -19,7 +20,7 @@ class Home:
     async def call(self, domain, service, data):
         self.calls.append((domain, service, data))
         if self.fail:
-            raise homeassistant.HomeAssistantError("no such satellite")
+            raise HomeAssistantError("no such satellite")
 
 
 @pytest.fixture(autouse=True)

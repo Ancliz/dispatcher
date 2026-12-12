@@ -9,4 +9,5 @@ dependencies:
   - pytest
   - pip:
       - -r requirements.txt
+      - -e .
       - pyright==1.1.414

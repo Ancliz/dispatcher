@@ -1,58 +1,16 @@
-"""The job queue: jobs are kept in SQLite and run by a pool of asyncio workers.
-
-A job is saved before it's run, so nothing is lost if the service stops. Jobs that were running when
-it stopped are queued again when it starts. A job whose kind finds a reason to hold it (such as
-mentioning the home's architecture) waits as 'held' until it's approved or cancelled.
-"""
+"""Jobs: the store, kept in SQLite, and the pool of workers that runs what's queued. The same
+database keeps a few small values across restarts, such as the satellite last spoken to."""
 
 import asyncio, logging, sqlite3, time
-from collections.abc import Callable, Coroutine
-from contextvars import ContextVar
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
 from datetime import datetime
-from typing import Any
+
+from dispatcher.jobs import Conflict, Job, JobError, NotFound
+from dispatcher.jobs.kinds import Kind, Outcome
 
 log = logging.getLogger("dispatcher.jobs")
 
 STATUSES = ("queued", "held", "running", "done", "failed", "cancelled")
-
-# The id of the job a kind is running for, so a kind can report something before it finishes
-current_job: ContextVar[int] = ContextVar("current_job")
-
-
-@dataclass(frozen=True)
-class Outcome:
-    """What a kind can return instead of plain text: the full result, and a short line to speak. A kind
-    that sends text out of the house also gives what it sent and got back, redacted, so a follow-up in
-    the same thread can send them again exactly."""
-    result: str
-    say: str | None = None
-    sent: str | None = None
-    reply: str | None = None
-
-
-@dataclass(frozen=True)
-class Kind:
-    """What a kind of job does. `run` takes the request text and returns the result, as text or an
-    Outcome; raising fails the job. `check`, if set, returns what the job should be held for (empty to go ahead), and is asked
-    when the job is added and again just before it runs, unless it was approved. Raising from it
-    refuses the job when it's added and fails it when it's about to run. `announce` passes each job that
-    ends done or failed to the store's `on_finish`."""
-    run: Callable[[str], Coroutine[Any, Any, str | Outcome]]
-    check: Callable[[str], list[str]] | None = None
-    announce: bool = False  # whether a finished (done or failed) job is spoken
-
-
-class JobError(Exception):
-    """An expected way for a job to fail, such as an unreachable service. Logged without a traceback."""
-
-
-class NotFound(LookupError):
-    pass
-
-
-class Conflict(ValueError):
-    """The job isn't in a state that allows this."""
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -94,10 +52,11 @@ def now_iso() -> str:
 
 
 class Jobs:
-    """The store and the worker pool. Every method runs on the event loop's thread."""
+    """The store and the worker pool. Every method runs on the event loop's thread. `kinds` can be
+    added to until start(), and `on_finish` set."""
 
     def __init__(self, path: str, kinds: dict[str, Kind], concurrency: int,
-                 on_finish: Callable[[dict[str, Any]], None] | None = None):
+                 on_finish: Callable[[Job], None] | None = None):
         self.kinds = kinds
         self.on_finish = on_finish
         self.concurrency = concurrency
@@ -114,9 +73,13 @@ class Jobs:
         self.running: dict[int, asyncio.Task[str | Outcome]] = {}  # job id -> the kind's task, so it can be cancelled
         self.cancelling: set[int] = set()
 
-    def get(self, job_id: int) -> dict[str, Any] | None:
-        row = self.db.execute("SELECT * FROM jobs WHERE id = ?", [job_id]).fetchone()
+    def newest(self, where: str = "1", values: Sequence[object] = ()) -> Job | None:
+        """The newest job matching an SQL condition on its columns, or None."""
+        row = self.db.execute(f"SELECT * FROM jobs WHERE {where} ORDER BY id DESC LIMIT 1", values).fetchone()
         return dict(row) if row else None
+
+    def get(self, job_id: int) -> Job | None:
+        return self.newest("id = ?", [job_id])
 
     def remember(self, key: str, value: str) -> None:
         """Keep a small value, such as the satellite last spoken to, across restarts."""
@@ -132,29 +95,33 @@ class Jobs:
         """Note where a job's answer was spoken."""
         self.db.execute("UPDATE jobs SET sink = ?, announced = ? WHERE id = ?", (sink, now_iso(), job_id))
 
-    def latest_answered(self, kinds: tuple[str, ...]) -> dict[str, Any] | None:
-        """The newest done job of one of `kinds`."""
-        marks = ", ".join("?" * len(kinds))
-        row = self.db.execute(f"SELECT * FROM jobs WHERE status = 'done' AND kind IN ({marks}) ORDER BY id DESC LIMIT 1",
-                              kinds).fetchone()
-        return dict(row) if row else None
+    def latest(self, *statuses: str) -> Job | None:
+        """The newest job, or the newest with one of `statuses`."""
+        if not statuses:
+            return self.newest()
+        return self.newest(f"status IN ({', '.join('?' * len(statuses))})", statuses)
 
-    def earlier(self, job_id: int) -> list[dict[str, Any]]:
+    def latest_id(self, *statuses: str) -> int:
+        """The id of the newest job with one of `statuses`. Raises NotFound if there's none."""
+        job = self.latest(*statuses)
+        if job is None:
+            raise NotFound(f"there's no {' or '.join(statuses)} job")
+        return job["id"]
+
+    def latest_answered(self, kinds: tuple[str, ...]) -> Job | None:
+        """The newest done job of one of `kinds`."""
+        return self.newest(f"status = 'done' AND kind IN ({', '.join('?' * len(kinds))})", kinds)
+
+    def latest_in_a_project(self) -> Job | None:
+        """The newest job that went in a notes project."""
+        return self.newest("project IS NOT NULL")
+
+    def earlier(self, job_id: int) -> list[Job]:
         """The jobs before this one in its thread that were answered, with what was sent and got back,
         oldest first."""
         return [dict(row) for row in self.db.execute(
             "SELECT * FROM jobs WHERE thread = (SELECT thread FROM jobs WHERE id = ?) AND id < ? "
             "AND status = 'done' AND sent IS NOT NULL AND reply IS NOT NULL ORDER BY id", (job_id, job_id))]
-
-    def latest(self, *statuses: str) -> dict[str, Any] | None:
-        """The newest job, or the newest with one of `statuses`."""
-        if not statuses:
-            row = self.db.execute("SELECT * FROM jobs ORDER BY id DESC LIMIT 1").fetchone()
-        else:
-            marks = ", ".join("?" * len(statuses))
-            row = self.db.execute(f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY id DESC LIMIT 1",
-                                  statuses).fetchone()
-        return dict(row) if row else None
 
     def snapshot(self) -> tuple[dict[str, int], dict[str, float]]:
         """For metrics: how many jobs have each status, and in seconds how long the oldest queued job has
@@ -209,7 +176,7 @@ class Jobs:
         log.info("held job %d (%s) for mentioning %s", job_id, kind, ", ".join(held),
                  extra={"event": "held", "job": job_id, "kind": kind, "terms": len(held)})
 
-    def approve(self, job_id: int) -> dict[str, Any]:
+    def approve(self, job_id: int) -> Job:
         """Queue one held job. It won't be held again for what it mentions."""
         job = self.get(job_id)
         if job is None:
@@ -225,7 +192,7 @@ class Jobs:
         assert job is not None
         return job
 
-    async def cancel(self, job_id: int) -> dict[str, Any]:
+    async def cancel(self, job_id: int) -> Job:
         """Cancel one job that's queued, held or running. A running job is stopped before this returns."""
         job = self.get(job_id)
         if job is None:
@@ -310,10 +277,7 @@ class Jobs:
         log.info("running job %d (%s) after %.1f s queued", job_id, job["kind"], waited,
                  extra={"event": "running", "waited": waited, **extra})
         began = time.monotonic()
-        # The task keeps a copy of the context, with this job's id in it
-        token = current_job.set(job_id)
-        task = asyncio.create_task(kind.run(job["request"]))
-        current_job.reset(token)
+        task = asyncio.create_task(kind.run(job))
         self.running[job_id] = task
         try:
             result = await task
@@ -362,12 +326,3 @@ class Jobs:
                 self.on_finish(job)
             except Exception:
                 log.exception("couldn't pass on finished job %d", job_id, extra={"event": "finish_hook_failed", "job": job_id})
-
-
-def echo(seconds: float) -> Kind:
-    """A test kind: waits, then returns the request unchanged. Its result is announced, so it tests
-    the whole path to a speaker without Claude."""
-    async def run(request: str) -> str:
-        await asyncio.sleep(seconds)
-        return request
-    return Kind(run, announce=True)

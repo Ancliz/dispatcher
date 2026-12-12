@@ -13,9 +13,10 @@ can be lost. The wake word still works in that time.
 """
 
 import asyncio, io, logging, time, wave
+from collections.abc import Callable
 from typing import Any, Protocol
 
-import homeassistant
+from dispatcher.homeassistant import HomeAssistantError
 
 log = logging.getLogger("dispatcher.talk")
 
@@ -45,7 +46,7 @@ def clip() -> bytes:
 
 class Talk:
     def __init__(self, home: Caller, entity: str, clip_url: str, quiet_minutes: float,
-                 last_satellite, satellite_state):
+                 last_satellite: Callable[[], str | None], satellite_state: Callable[[str], str | None]):
         """`entity` is the input_boolean that turns it on; `clip_url` where satellites fetch the clip.
         `last_satellite()` gives the satellite last spoken to, and `satellite_state(entity)` a
         satellite's latest state."""
@@ -105,7 +106,7 @@ class Talk:
             await self.home.call("assist_satellite", "start_conversation", {
                 "entity_id": satellite, "start_media_id": self.clip_url, "preannounce": False,
                 "extra_system_prompt": ""})
-        except homeassistant.HomeAssistantError as err:
+        except HomeAssistantError as err:
             log.error("couldn't listen again on %s, so conversation mode is off: %s", satellite, err,
                       extra={"event": "talk_failed", "satellite": satellite, "reason": str(err)})
             await self.turn_off()
@@ -116,6 +117,6 @@ class Talk:
         self.on = False
         try:
             await self.home.call("input_boolean", "turn_off", {"entity_id": self.entity})
-        except homeassistant.HomeAssistantError as err:
+        except HomeAssistantError as err:
             log.warning("couldn't turn %s off: %s", self.entity, err,
                         extra={"event": "talk_failed", "reason": str(err)})
