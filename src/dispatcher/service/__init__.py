@@ -12,4 +12,4 @@ is queued, stripped of anything that identifies the home, sent to a worker, and 
     learning.py  Learner: learns the home's names from Home Assistant
 """
 
-VERSION = "0.1.3"
+VERSION = "0.2.0"
