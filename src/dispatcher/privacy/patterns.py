@@ -1,6 +1,7 @@
 """What an identifier looks like: the patterns found without a term list (hosts on local names,
-private addresses, MAC addresses, emails, phone numbers, coordinates, tokens and secrets), how a term
-from the list is matched, and what a placeholder looks like."""
+private addresses, MAC addresses, emails, phone numbers, postal addresses, coordinates, tokens and
+secrets), which of them are always replaced, how a term from the list is matched, and what a
+placeholder looks like."""
 
 import math, re
 from collections import Counter
@@ -14,6 +15,14 @@ SEPARATOR = r"[-_\s]*"
 # Longest first, so home.arpa isn't cut short at home
 LOCAL_SUFFIXES = r"home\.arpa|ts\.net|localdomain|intranet|internal|local|home|lan"
 
+# Australian street types, written out or abbreviated, in any case
+STREET_TYPES = (r"(?i:street|st|road|rd|avenue|ave|drive|dr|court|ct|place|pl|lane|ln|crescent|cres|parade|pde"
+                r"|boulevard|blvd|close|cl|terrace|tce|way|highway|hwy|circuit|cct|grove|gr|square|sq|esplanade|esp"
+                r"|rise|mews|row|walk|loop|parkway|pkwy|promenade|prom|gardens|gdns|heights|hts|vista|chase|glade)")
+STATES = r"(?:NSW|VIC|QLD|SA|WA|TAS|NT|ACT)"
+# A capitalised word of a street or suburb name: Smith, O'Connell, Wagga-Wagga
+PLACE_WORD = r"[A-Z][a-zA-Z'’-]*"
+
 # A placeholder such as <HOST-1>, with or without its brackets
 PLACEHOLDER = re.compile(r"<?\b([A-Z][A-Z0-9_]*-\d+)\b>?")
 
@@ -23,7 +32,7 @@ class Pattern:
     type: str
     regex: re.Pattern[str]
     group: str | None = None  # replace only this named group, not the whole match
-    secret: bool = False  # also check the match looks random enough to be a secret
+    random: bool = False  # also check the match looks random enough to be a key
 
 
 PATTERNS = [
@@ -48,13 +57,28 @@ PATTERNS = [
     Pattern("coordinates", re.compile(r"(?<![\w.])-?\d{1,2}\.\d{3,}\s*,\s*-?\d{1,3}\.\d{3,}(?![\d.])")),
     Pattern("coordinates", re.compile(r"\b(?:lat|latitude|lon|lng|long|longitude)[\"']?\s*[:=]\s*(?P<value>-?\d{1,3}\.\d+)",
                                       re.IGNORECASE), group="value"),
+    # A street address, with an optional unit, suburb, state and postcode: Unit 3, 12-14 Smith St, Newtown NSW 2042.
+    # The street's name must be capitalised, so "5 km down the road" isn't one
+    Pattern("address", re.compile(rf"(?<![\w./:-])(?:(?i:unit|apt|apartment|flat|shop|suite|level)\s*\d+[a-zA-Z]?,?\s*|\d+[a-zA-Z]?\s*/\s*)?"
+                                  rf"\d{{1,5}}[a-zA-Z]?(?:\s*-\s*\d{{1,5}}[a-zA-Z]?)?"
+                                  rf"(?:\s+{PLACE_WORD}){{1,3}}\s+{STREET_TYPES}\b\.?"
+                                  rf"(?:,?\s+(?:{PLACE_WORD}\s+){{1,3}}{STATES}\b(?:\s+\d{{4}}\b)?)?")),
+    # A suburb with its state and postcode, or a post office box: Newtown NSW 2042, PO Box 123
+    Pattern("address", re.compile(rf"\b(?:{PLACE_WORD}\s+){{1,3}}{STATES}\s+\d{{4}}\b")),
+    Pattern("address", re.compile(r"\b(?:P\.?\s?O\.?|G\.?P\.?O\.?)\s*Box\s+\d+\b", re.IGNORECASE)),
+    # The password in credentials before a host, with or without a scheme: https://admin:pw@example.com
+    Pattern("secret", re.compile(r"(?<![^\s/])[\w.+-]+:(?P<value>[^\s/@:]+)@(?=[\w\[])"), group="value"),
     Pattern("token", re.compile(r"\beyJ[\w-]+\.eyJ[\w-]+\.[\w-]+")),
     # The value after a word like password or token, however short
     Pattern("secret", re.compile(r"\b(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|auth)"
                                  r"[\"']?\s*[:=]\s*[\"']?(?P<value>[^\s\"',;]{4,})", re.IGNORECASE), group="value"),
     # Long random-looking strings: API keys, device ids, UUIDs, hashes
-    Pattern("secret", re.compile(r"(?<![\w+/=-])[A-Za-z0-9+/=_-]{24,}(?![\w+/=-])"), secret=True)
+    Pattern("secret", re.compile(r"(?<![\w+/=-])[A-Za-z0-9+/=_-]{24,}(?![\w+/=-])"), random=True)
 ]
+
+# The types replaced in both modes: secrets, and personal details that pin down a person or the home.
+# The secrets-only mode replaces nothing else
+ALWAYS = frozenset({"token", "secret", "email", "phone", "address", "coordinates"})
 
 
 def looks_random(text: str) -> bool:

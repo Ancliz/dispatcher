@@ -3,7 +3,7 @@ up."""
 
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
-import json, os
+import json, logging, os
 
 import pytest
 
@@ -101,7 +101,13 @@ def test_numbers_continue_per_type(gw):
     ("printer.home.arpa and box.tail1234.ts.net", "<HOST-1> and <HOST-2>"),
     ("password: hunter22 and api_key=abcd", "password: <SECRET-1> and api_key=<SECRET-2>"),
     ("key sk-ant-api03-Zx9Qm2Lp7Rt4Vw8Yb1Nc6Hd3", "key <SECRET-1>"),
-    ("id 3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f", "id <SECRET-1>")
+    ("id 3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f", "id <SECRET-1>"),
+    ("send it to 12 Smith Street", "send it to <ADDRESS-1>"),
+    ("Unit 3, 12-14 Smith St, Newtown NSW 2042 please", "<ADDRESS-1> please"),
+    ("3/27 O'Connell Rd. by Friday", "<ADDRESS-1> by Friday"),
+    ("Level 2, 100 George Street Sydney NSW 2000", "<ADDRESS-1>"),
+    ("we're in Newtown NSW 2042", "we're in <ADDRESS-1>"),
+    ("post it to PO Box 123 or P.O. Box 9", "post it to <ADDRESS-1> or <ADDRESS-2>")
 ])
 def test_patterns(gw, text, expected):
     assert redact(gw, text) == expected
@@ -122,7 +128,10 @@ def test_jwt(gw):
     "the token count was 12",
     "pi is 3.14159",
     "files in /home/user/repos/project/src",
-    "call 1300 123 456"
+    "call 1300 123 456",
+    "I walked 5 km down the road",
+    "the 2 Dr appointments and 4 St Bernards",
+    "it has 3 Sonos Era speakers in the Lounge"
 ])
 def test_leaves_ordinary_text_alone(gw, text):
     assert redact(gw, text) == text
@@ -141,6 +150,96 @@ def test_looks_random():
 
 def test_a_name_inside_a_slug_is_still_found(gw):
     assert redact(gw, "see decisions/0003-fix-fileserver-fans.md") == "see decisions/0003-fix-<HOST-1>-fans.md"
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("http://admin:hunter22@printer:631/jobs", "http://admin:<SECRET-1>@printer:631/jobs"),
+    ("git clone https://deploy:tok3n@example.com/x.git", "git clone https://deploy:<EMAIL-1>/x.git"),
+    ("ssh admin:pw@media.local", "ssh <HOST-1>")
+])
+def test_credentials_before_a_host(gw, text, expected):
+    """A password before a host nothing else catches is a secret; where an email or local host also
+    matches, the longer match wins, as before."""
+    assert redact(gw, text) == expected
+
+
+# The secrets-only mode
+
+JWT = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U"
+
+
+def secrets(gw, text):
+    return gw.redact(text, names=False).text
+
+
+@pytest.mark.parametrize("text, expected", [
+    ("password: hunter22 and api_key=abcd", "password: <SECRET-1> and api_key=<SECRET-2>"),
+    ('{"token": "abcd1234", "auth": "s3cr3t"}', '{"token": "<SECRET-1>", "auth": "<SECRET-2>"}'),
+    ("key sk-ant-api03-Zx9Qm2Lp7Rt4Vw8Yb1Nc6Hd3", "key <SECRET-1>"),
+    ("id 3f2a9c1e-7b4d-4e8a-9f6c-2d1b0a9e8c7f", "id <SECRET-1>"),
+    (f"token {JWT} end", "token <TOKEN-1> end"),
+    ("http://admin:hunter22@printer:631", "http://admin:<SECRET-1>@printer:631"),
+    # Where the host has a dot, the email pattern takes the password with it
+    ("ssh admin:pw@media.local", "ssh admin:<EMAIL-1>"),
+    ("mail robin@example.com", "mail <EMAIL-1>"),
+    ("call 0412 345 678 or +61 2 9876 5432", "call <PHONE-1> or <PHONE-2>"),
+    ("at -33.8688, 151.2093 today\nlatitude: -33.8688", "at <COORDINATES-1> today\nlatitude: <COORDINATES-2>"),
+    ("Robin lives at 12 Smith Street", "Robin lives at <ADDRESS-1>"),
+    ("PO Box 123, Newtown NSW 2042", "<ADDRESS-1>, <ADDRESS-2>")
+])
+def test_secrets_only_catches_secrets_and_personal_details(gw, text, expected):
+    assert secrets(gw, text) == expected
+
+
+@pytest.mark.parametrize("text", [
+    "Robin wants fileserver backed up",
+    "ask Robin Example about the Sunroom Speaker on ExampleNet-5G",
+    "render box, render-box and render_box",
+    "ping 192.168.1.20 now, or 10.0.0.5/24 and 100.101.102.103",
+    "v6 fd12:3456:789a::1 and 2001:db8:85a3:0:0:8a2e:370:7334",
+    "mac aa:bb:cc:dd:ee:0f and zigbee 00:12:4b:00:1c:aa:bb:cc",
+    "see http://nas.lan:5000/photos, printer.home.arpa and box.tail1234.ts.net",
+    "see decisions/0003-fix-fileserver-fans.md"
+])
+def test_secrets_only_leaves_names_and_network_addresses_alone(gw, text):
+    out = gw.redact(text, names=False)
+    assert (out.text, out.replaced) == (text, {})
+
+
+def test_secrets_only_reports_no_architecture(gw):
+    out = gw.redact("Zigbee2MQTT on Home Assistant", names=False)
+    assert (out.text, out.architecture) == ("Zigbee2MQTT on Home Assistant", [])
+    assert gw.redact("Zigbee2MQTT on Home Assistant").architecture == ["Home Assistant", "Zigbee2MQTT"]
+
+
+def test_secrets_only_beside_names(gw):
+    out = gw.redact("Robin's fileserver password: hunter22", names=False)
+    assert out.text == "Robin's fileserver password: <SECRET-1>"
+    assert gw.restore(out.text) == "Robin's fileserver password: hunter22"
+
+
+def test_both_modes_share_placeholders(gw):
+    assert secrets(gw, "password: hunter22") == "password: <SECRET-1>"
+    assert redact(gw, "Robin, password: hunter22") == "<PERSON-1>, password: <SECRET-1>"
+
+
+def test_secrets_only_in_one_pass(gw):
+    (a, b), out = gw.redact_parts("Robin on fileserver", "token=abcd1234", names=False)
+    assert (a, b) == ("Robin on fileserver", "token=<SECRET-1>")
+    assert out.replaced == {"<SECRET-1>": "abcd1234"}
+
+
+def test_secrets_only_logs_its_mode(gw, caplog):
+    caplog.set_level(logging.INFO, logger="dispatcher")
+    gw.redact("Robin, password: hunter22", names=False)
+    gw.redact("Robin")
+    modes = [(r.mode, r.replaced) for r in caplog.records if getattr(r, "event", None) == "redacted"]
+    assert modes == [("secrets", 1), ("full", 1)]
+
+
+def test_secrets_only_still_fails_closed(tmp_path):
+    with pytest.raises(PrivacyGatewayError):
+        PrivacyGateway(str(tmp_path)).redact("password: hunter22", names=False)
 
 
 # Architecture terms
@@ -251,7 +350,7 @@ def test_unsaveable_map_fails_and_forgets(gw, tmp_path, monkeypatch):
 
 
 def test_unexpected_errors_become_gateway_errors(gw, monkeypatch):
-    def broken(text):
+    def broken(*_):
         raise KeyError("bug")
     monkeypatch.setattr(gw, "choose", broken)
     with pytest.raises(PrivacyGatewayError, match="redaction failed: KeyError"):

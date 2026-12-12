@@ -40,7 +40,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |
 | `approved` | warning | `job`, `kind`; the terms are in `msg` |
 | `cancelled` | info | `job`, `kind`, `was` (queued, held or running), `seconds` if it was running |
-| `redacted` | info | `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
+| `redacted` | info | `mode` (`full`, or `secrets` for the secrets-only mode), `replaced`, `new`, `types` (counts by type), `architecture` (count); never the names |
 | `terms` | info | `identifiers` (with `learned`, those from Home Assistant), `architecture`, `ignore`: counts loaded |
 | `learned` | info | `names`, `new`, `missing` (no longer in Home Assistant, kept), `types` (counts by type); never the names |
 | `learn_failed` | warning, error | `reason`; tried again in 5 minutes |

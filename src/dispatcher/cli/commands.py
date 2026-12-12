@@ -13,7 +13,7 @@ def redact(args: argparse.Namespace) -> None:
     """Show exactly what would be sent to Claude for some text, without sending or saving anything."""
     text = " ".join(args.text) if args.text else sys.stdin.read()
     try:
-        out = gateway(args).redact(text, save=False)
+        out = gateway(args).redact(text, save=False, names=not args.secrets_only)
     except PrivacyGatewayError as err:
         sys.exit(f"nothing would be sent: {err}")
     print("Would send:\n")
@@ -30,6 +30,8 @@ def redact(args: argparse.Namespace) -> None:
 def redact_parser(d: Defaults) -> argparse.ArgumentParser:
     p = command("redact", redact.__doc__, d)
     p.add_argument("text", nargs="*", help="the text to check (default: read from stdin)")
+    p.add_argument("--secrets-only", action="store_true",
+                   help="replace only secrets and personal details, as the secrets-only mode does")
     p.set_defaults(run=redact)
     return p
 

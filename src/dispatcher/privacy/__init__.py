@@ -4,6 +4,11 @@ Identifiers (names, hosts, addresses, people, rooms) are replaced with stable ty
 as <HOST-1>, and restore() puts the real names back into answers. Architecture terms (products, models,
 how things connect) aren't replaced; they're reported, so the job can be held until it's approved.
 
+That's the full mode, and the default. The secrets-only mode, redact(text, names=False), replaces only
+secrets and personal details (emails, phone numbers, postal addresses, coordinates), and lets names,
+network addresses and architecture through. Both are a safety net: secrets and personal details
+shouldn't be in a request at all.
+
 The gateway fails closed: any problem raises PrivacyGatewayError, and the caller must then send nothing.
 
     patterns.py  what an identifier looks like, besides the names in the term list

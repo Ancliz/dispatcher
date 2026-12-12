@@ -66,7 +66,7 @@ def setup(ctx: Context) -> Plugin:
 | `speaker` | Says things where you are: `await ctx.speaker.speak("The backup finished.")` |
 | `answers` | Finished jobs' answers, and following up on one |
 | `projects` | Which notes project a question goes in, and making projects |
-| `gateway` | The redaction gateway, up to date: call `ctx.gateway()` each time. It raises `PrivacyGatewayError` when it can't run, and then nothing may be sent out of the house |
+| `gateway` | The redaction gateway, up to date: call `ctx.gateway()` each time. `redact(text)` replaces every identifier; `redact(text, names=False)` replaces only secrets and personal details (see [Redaction](redaction.md#secrets-only)). It raises `PrivacyGatewayError` when it can't run, and then nothing may be sent out of the house |
 
 These are the dispatcher's own parts. Use them, but don't replace them.
 
@@ -98,4 +98,3 @@ intent_script:
 
 - **Tools for Claude.** Claude has no tools of ours to call yet. Plugins will add them once there's a
   tool loop (steps 17 and 20).
-- **The gateway's modes.** `ctx.gateway()` redacts everything. The secrets-only mode comes in step 14.

@@ -47,7 +47,9 @@ class Context:
         speaker   says things where you are: `await speaker.speak(message)`
         answers   finished jobs' answers, and following up on one
         projects  which notes project a question goes in, and making projects
-        gateway   the redaction gateway, up to date: call it each time. It raises PrivacyGatewayError
+        gateway   the redaction gateway, up to date: call it each time. redact(text) replaces every
+                  identifier, redact(text, names=False) only secrets and personal details. It raises
+                  PrivacyGatewayError
                   when it can't run, and then nothing may be sent out of the house
 
     Kinds and actions added here join the service only if setup returns without raising."""

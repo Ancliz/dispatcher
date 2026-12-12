@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from dispatcher.privacy import PrivacyGatewayError, same
 from dispatcher.privacy.files import Terms, merge, read_learned, read_placeholders, read_terms, save_placeholders
-from dispatcher.privacy.patterns import PATTERNS, PLACEHOLDER, looks_random, placeholder_type, term_regex
+from dispatcher.privacy.patterns import ALWAYS, PATTERNS, PLACEHOLDER, looks_random, placeholder_type, term_regex
 
 log = logging.getLogger("dispatcher.privacy.gateway")
 
@@ -77,23 +77,27 @@ class PrivacyGateway:
                  extra={"event": "terms", "identifiers": count, "learned": terms.learned,
                         "architecture": len(terms.architecture), "ignore": len(terms.ignore)})
 
-    def matches(self, text: str) -> Iterator[Match]:
-        for kind, regex in self.regexes:
-            for m in regex.finditer(text):
-                yield Match(m.start(), m.end(), kind.upper())
+    def matches(self, text: str, names: bool) -> Iterator[Match]:
+        """Every identifier in `text`, overlapping; with names=False, only secrets and personal details."""
+        if names:
+            for kind, regex in self.regexes:
+                for m in regex.finditer(text):
+                    yield Match(m.start(), m.end(), kind.upper())
 
         for pattern in PATTERNS:
+            if not names and pattern.type not in ALWAYS:
+                continue
             for m in pattern.regex.finditer(text):
                 start, end = m.span(pattern.group) if pattern.group else m.span()
-                if pattern.secret and not looks_random(m.group()):
+                if pattern.random and not looks_random(m.group()):
                     continue
                 yield Match(start, end, pattern.type.upper())
 
-    def choose(self, text: str) -> list[Match]:
+    def choose(self, text: str, names: bool) -> list[Match]:
         """Pick non-overlapping matches, longest first; placeholders and ignored words are left alone."""
         taken = [m.span() for m in PLACEHOLDER.finditer(text) if f"<{m.group(1)}>" in self.placeholders]
         chosen: list[Match] = []
-        for m in sorted(self.matches(text), key=lambda m: (-(m.end - m.start), m.start)):
+        for m in sorted(self.matches(text, names), key=lambda m: (-(m.end - m.start), m.start)):
             if same(text[m.start:m.end]) in self.terms.ignore:
                 continue
             if any(m.start < end and start < m.end for start, end in taken):
@@ -112,10 +116,14 @@ class PrivacyGateway:
             new[p] = original
         return self.known[key]
 
-    def redact(self, text: str, save: bool = True) -> Redacted:
+    def redact(self, text: str, save: bool = True, names: bool = True) -> Redacted:
         """Replace identifiers with placeholders and report architecture terms left in the result.
 
-        With save=False (a dry run) new placeholders are numbered but forgotten afterwards. Raises
+        With names=False (secrets only) only secrets (tokens, passwords, keys, long random strings) and
+        personal details (emails, phone numbers, postal addresses, coordinates) are replaced. Names,
+        network addresses and architecture go through as they are, and none is reported. It's a
+        safety net: neither should be in a request in the first place. With
+        save=False (a dry run) new placeholders are numbered but forgotten afterwards. Raises
         PrivacyGatewayError when it can't be done safely; the caller must then send nothing."""
         snapshot = dict(self.placeholders), dict(self.known)
         try:
@@ -125,7 +133,7 @@ class PrivacyGateway:
             replaced: dict[str, str] = {}
             last = 0
 
-            for m in self.choose(text):
+            for m in self.choose(text, names):
                 original = text[m.start:m.end]
                 p = self.placeholder(m.type, original, new)
                 replaced[p] = self.placeholders[p]
@@ -139,16 +147,17 @@ class PrivacyGateway:
                 save_placeholders(self.map_path, self.placeholders)
             elif new:
                 self.placeholders, self.known = snapshot
-            found = [name for name, regex in self.architecture if regex.search(out)]
+            found = [name for name, regex in self.architecture if regex.search(out)] if names else []
             result = Redacted(out, replaced, found)
 
             if save:
                 # Counts only: the names themselves never go in the log
                 counts = result.counts()
-                log.info("replaced %d identifier(s)%s, %d new; %d architecture term(s) left",
+                mode = "full" if names else "secrets"
+                log.info("replaced %d identifier(s)%s, %d new; %d architecture term(s) left (%s)",
                          len(replaced), f" ({', '.join(f'{n} {k}' for k, n in sorted(counts.items()))})" if counts else "",
-                         len(new), len(found), extra={"event": "redacted", "replaced": len(replaced), "new": len(new),
-                                                      "types": counts, "architecture": len(found)})
+                         len(new), len(found), mode, extra={"event": "redacted", "mode": mode, "replaced": len(replaced),
+                                                            "new": len(new), "types": counts, "architecture": len(found)})
             return result
         except Exception as err:
             # Forget placeholders that weren't saved. Any bug here must block sending, not let text through
@@ -157,10 +166,10 @@ class PrivacyGateway:
                 raise
             raise PrivacyGatewayError(f"redaction failed: {type(err).__name__}: {err}") from err
 
-    def redact_parts(self, *parts: str) -> tuple[list[str], Redacted]:
+    def redact_parts(self, *parts: str, names: bool = True) -> tuple[list[str], Redacted]:
         """Redact several texts in one pass, so they're one redaction in the log. NULs are taken out of
         each first, so none can hold the separator."""
-        out = self.redact(PARTS.join(part.replace("\x00", "") for part in parts))
+        out = self.redact(PARTS.join(part.replace("\x00", "") for part in parts), names=names)
         return out.text.split(PARTS), out
 
     def restore(self, text: str) -> str:

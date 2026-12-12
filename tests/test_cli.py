@@ -58,6 +58,13 @@ def test_redact_shows_what_would_be_sent(data):
     assert not (data / "private" / "placeholders.json").exists()  # a dry run
 
 
+def test_redact_secrets_only(data):
+    shown = run("redact", "--data", str(data), "--secrets-only", "ask Robin about Zigbee2MQTT, password: hunter22")
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout.startswith("Would send:\n\nask Robin about Zigbee2MQTT, password: <SECRET-1>\n")
+    assert "Held until approved" not in shown.stdout
+
+
 def test_init_and_the_pre_commit_hook(tmp_path, data):
     root = tmp_path / "repo"
     made = hook.init(str(root), sys.executable, SRC)
