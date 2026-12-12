@@ -116,6 +116,13 @@ class Jobs:
         """The newest job that went in a notes project."""
         return self.newest("project IS NOT NULL")
 
+    def recent(self, finished: int) -> list[Job]:
+        """Every job that isn't finished, and the latest `finished` that are, newest first."""
+        return [dict(row) for row in self.db.execute(
+            "SELECT * FROM jobs WHERE status IN ('queued', 'held', 'running') OR id IN "
+            "(SELECT id FROM jobs WHERE status IN ('done', 'failed', 'cancelled') ORDER BY id DESC LIMIT ?) "
+            "ORDER BY id DESC", [finished])]
+
     def earlier(self, job_id: int) -> list[Job]:
         """The jobs before this one in its thread that were answered, with what was sent and got back,
         oldest first."""

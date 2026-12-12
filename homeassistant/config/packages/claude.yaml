@@ -76,10 +76,12 @@ script:
     description: >-
       Passes the user's request to Claude, a more capable assistant outside the house, which
       answers everything that isn't about the house: questions about the world, facts, advice,
-      jokes, stories, plans, anything technical, projects, and follow-ups to Claude's answers.
+      jokes, stories, plans, anything technical, work on projects, and follow-ups to Claude's answers.
       Use it even when you know the answer. Claude's answer is spoken separately, straight after
       your reply for a quick request and later for one that needs thought, so don't answer
-      yourself: say only what this returns. Not for devices, music, timers, lists or the time.
+      yourself: say only what this returns. Not for devices, music, timers, lists or the time, nor
+      for what's in the notes, what's being worked on, or where answers go: list_projects,
+      read_project, search_decisions, list_jobs, cancel_job, where_answers_go and send_answers_to do those.
     icon: mdi:robot
     mode: parallel
     fields:
@@ -168,6 +170,168 @@ script:
         data:
           body:
             action: latest
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  # The dispatcher's tools, for the local language model: expose these to Assist too. Each passes one
+  # call to the dispatcher and returns what it says, with a note telling the model to answer from it
+  list_projects:
+    alias: Projects
+    description: >-
+      Lists the projects in the notes, the household's shared memory, and which one new questions go
+      in. Call it when the user asks what projects there are, or which one is in use.
+    icon: mdi:notebook-multiple
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: list_projects
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  read_project:
+    alias: Read a project
+    description: >-
+      Reads one of the notes projects: where it stands now and what has been decided in it.
+      Call it when the user asks how a project is going, what's next in it, or what it's up to.
+    icon: mdi:notebook-outline
+    mode: parallel
+    fields:
+      project:
+        description: The project's name, as the user said it.
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: read_project
+            input:
+              project: "{{ project }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  search_decisions:
+    alias: Search a project's decisions
+    description: >-
+      Finds the decisions in one of the notes projects that match some words, in full. Call it
+      when the user asks what was decided about something in a project.
+    icon: mdi:text-search
+    mode: parallel
+    fields:
+      project:
+        description: The project's name, as the user said it.
+        required: true
+        selector:
+          text:
+      query:
+        description: What the user wants to know was decided about, in a few words.
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: search_decisions
+            input:
+              project: "{{ project }}"
+              query: "{{ query }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  list_jobs:
+    alias: Jobs
+    description: >-
+      Lists the jobs that are waiting, running or recently finished: questions handed on to bigger
+      models or agents, each with its number, the model doing it, what was asked and the answer. Call
+      it when the user asks what's being worked on, or to find a job's number before cancelling it.
+    icon: mdi:format-list-checks
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: list_jobs
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  cancel_job:
+    alias: Cancel a job
+    description: >-
+      Cancels a job by its number. Call list_jobs first to find which job the
+      user means, such as "the Opus one" or "the one about backups". Only when the user asks to
+      cancel or stop one.
+    icon: mdi:cancel
+    mode: parallel
+    fields:
+      job:
+        description: The job's number, from list_jobs.
+        required: true
+        selector:
+          number:
+            mode: box
+            min: 1
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: cancel_job
+            input:
+              job: "{{ job | int }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  where_answers_go:
+    alias: Where answers go
+    description: >-
+      Says where answers are spoken now, and every speaker, room or phone they can go to.
+    icon: mdi:speaker-wireless
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: where_answers_go
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  send_answers_to:
+    alias: Send answers somewhere
+    description: >-
+      Sends answers to one speaker, room or phone from now on, or "Follow me" to have them follow
+      whoever spoke last. Only when the user asks to change where answers go.
+    icon: mdi:speaker-multiple
+    mode: parallel
+    fields:
+      target:
+        description: The speaker, room or phone, or Follow me.
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: send_answers_to
+            input:
+              target: "{{ target }}"
         response_variable: result
       - stop: Done
         response_variable: result

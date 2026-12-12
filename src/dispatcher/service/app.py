@@ -16,6 +16,7 @@ from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.kinds import Asker, redacting
 from dispatcher.service.learning import Learner
 from dispatcher.service.projects import Projects
+from dispatcher.tools.toolbox import Toolbox
 from dispatcher.voice.commands import Voice
 
 log = logging.getLogger("dispatcher")
@@ -63,9 +64,11 @@ class Dispatcher:
         self.jobs.kinds.update({"echo": echo(args.echo_seconds), "redact": redacting(self.ready_gateway),
                                 **{route.name: asker.kind(route) for route in routes}})
         self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
-        self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create)
+        self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway)
+        self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
+                           self.toolbox)
         self.plugins = Plugins()
-        self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions)
+        self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra)
         self.learner = Learner(args.ha_url, args.ha_token, os.path.join(self.private, "learned.json"), args.learn_hours)
         self.learning: asyncio.Task[None] | None = None
 
@@ -75,7 +78,7 @@ class Dispatcher:
         os.makedirs(data, exist_ok=True)
         return Context(name, self.args, data, logging.getLogger(f"dispatcher.plugins.{name}"), self.jobs, self.notes,
                        self.index, self.house.speaker, self.house.answers, self.projects, self.ready_gateway,
-                       frozenset(self.jobs.kinds), frozenset(self.voice.actions))
+                       frozenset(self.jobs.kinds), frozenset(self.voice.actions), self.toolbox.names())
 
     def ready_gateway(self) -> PrivacyGateway:
         """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing

@@ -37,6 +37,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `refused` | warning | Claude declined: `category`, and the `reply` fields |
 | `cut_short` | warning | The answer reached its token limit; the `reply` fields |
 | `captured` | info | `kind`; capture mode saved a request instead of sending it |
+| `tool_called` | info | The local model called a tool: `tool`, `ok`, `seconds`, `chars` (of the result); never what it was given or returned |
+| `tool_error` | error | `tool`; the traceback: a tool raised something other than a `ToolError` |
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |
 | `approved` | warning | `job`, `kind`; the terms are in `msg` |
 | `cancelled` | info | `job`, `kind`, `was` (queued, held or running), `seconds` if it was running |
@@ -97,7 +99,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `requeued` | warning | `count`, jobs that were running when the service stopped |
 | `interrupted` | warning | `count`, jobs still running at shutdown |
 | `finish_hook_failed` | error | `job`; the traceback: a finished job couldn't be passed on to be announced |
-| `plugin_loaded` | info | `plugin`, `kinds` and `actions`, the job kinds and voice actions it added |
+| `plugin_loaded` | info | `plugin`, `kinds`, `actions` and `tools`, the job kinds, voice actions and tools it added |
 | `plugin_failed` | error | `plugin`, `reason`: it didn't import or set up, so it's left out and the service runs without it |
 | `plugin_start_failed` | error | `plugin`, `reason`; its kinds and actions stay, but whatever it runs itself didn't start |
 | `plugin_stop_failed` | error | `plugin`, `reason` |

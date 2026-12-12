@@ -1,0 +1,240 @@
+"""The local language model's tools: the notes and projects, the jobs, and where answers go.
+Every name here is made up."""
+
+# pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportArgumentType=false
+
+import asyncio, logging
+from types import SimpleNamespace as NS
+
+import pytest
+
+from dispatcher.announce import AnnounceError
+from dispatcher.claude.prompt import Route
+from dispatcher.jobs.kinds import Kind
+from dispatcher.jobs.store import Jobs
+from dispatcher.notes.index import Index
+from dispatcher.notes.repo import Notes
+from dispatcher.privacy import PrivacyGatewayError
+from dispatcher.privacy.gateway import PrivacyGateway
+from dispatcher.tools import Tool, ToolError, call
+from dispatcher.tools.toolbox import Toolbox, ago, model_name
+
+TERMS = """
+identifiers:
+  host: [fileserver]
+  person: [Robin]
+architecture:
+  - Zigbee2MQTT
+"""
+
+ROUTES = [Route("quick", "claude-haiku-5-5", "low", 16000, 0, False),
+          Route("think", "claude-opus-5-5", "high", 64000, 0, True)]
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+class FakeSelects:
+    def __init__(self):
+        self.router = NS(load=lambda: None, options=lambda: ["Follow me", "Study", "Lounge"])
+        self.chosen = []
+
+    def project_choice(self):
+        return "Automatic"
+
+    async def choose(self, target):
+        if target not in ("Study", "Lounge", "Follow me"):
+            raise AnnounceError("no", status=404)
+        self.chosen.append(target)
+        return target
+
+
+@pytest.fixture
+def box(tmp_path):
+    (tmp_path / "private").mkdir()
+    (tmp_path / "private" / "terms.yaml").write_text(TERMS)
+    gw = PrivacyGateway(str(tmp_path / "private"))
+    gw.redact("fileserver")  # <HOST-1>, as the notes have it
+    notes = tmp_path / "notes"
+    write(notes / "homelab" / "state.md", "Backups go to <HOST-1> nightly. Next: new disks.\n")
+    write(notes / "homelab" / "decisions" / "0001-nightly-backups.md",
+          "---\nproject: homelab\ndate: 2026-12-04\nstatus: accepted\n---\n# Back up nightly\n\n"
+          "Backups run at two in the morning to <HOST-1>.\n")
+    write(notes / "homelab" / "decisions" / "0002-weekly.md",
+          "---\nproject: homelab\ndate: 2026-12-01\nstatus: superseded\nsuperseded_by: 0001-nightly-backups.md\n"
+          "---\n# Back up weekly\n\nWeekly.\n")
+    write(notes / "garden" / "state.md", "Drip lines.\n")
+    store = Notes(str(notes))
+    held = Kind(lambda job: None, check=lambda text: ["Zigbee2MQTT"] if "Zigbee2MQTT" in text else [])
+    jobs = Jobs(str(tmp_path / "jobs.db"), {"quick": held, "think": held}, concurrency=1)
+    selects = FakeSelects()
+    working = NS(gw=gw)
+
+    def gateway():
+        if working.gw is None:
+            raise PrivacyGatewayError("broken")
+        return working.gw
+
+    toolbox = Toolbox(jobs, store, Index(store, str(tmp_path / "notes.db")), selects, ROUTES, gateway)
+    return NS(toolbox=toolbox, jobs=jobs, gw=gw, selects=selects, working=working)
+
+
+def use(box, name, **given):
+    """Call one tool as the local model does; returns what it says, or raises ToolError with its message."""
+    result, failed = asyncio.run(box.toolbox.use(name, given))
+    if failed:
+        raise ToolError(result)
+    return result
+
+
+def test_every_tool_is_offered(box):
+    assert box.toolbox.names() == {"list_projects", "read_project", "search_decisions", "list_jobs", "cancel_job",
+                                   "where_answers_go", "send_answers_to"}
+
+
+def test_model_names_and_ages():
+    assert model_name("claude-opus-5-5") == "Opus 5.5" and model_name("claude-haiku-5-5") == "Haiku 5.5"
+    assert model_name("claude-sonnet-5") == "Sonnet 5"
+    assert ago(None, None) == "a while"
+
+
+# Running a call
+
+def test_a_call_s_input_is_checked(box):
+    with pytest.raises(ToolError, match="there's no tool called dance"):
+        use(box, "dance")
+    with pytest.raises(ToolError, match="read_project needs project"):
+        use(box, "read_project")
+    with pytest.raises(ToolError, match="list_jobs doesn't take colour"):
+        use(box, "list_jobs", colour="red")
+    with pytest.raises(ToolError, match="job must be an integer"):
+        use(box, "cancel_job", job="the Opus one")
+    with pytest.raises(ToolError, match="project must be a string"):
+        use(box, "read_project", project=3)
+    assert asyncio.run(box.toolbox.use("list_projects", None))[1] is False  # no input at all is fine
+    assert asyncio.run(box.toolbox.use("list_projects", "x")) == ("the input must be an object", True)
+
+
+def test_a_number_may_come_as_digits(box):
+    queued, _ = box.jobs.add("quick", "x")
+    assert use(box, "cancel_job", job=f" {queued}") == f"Cancelled job {queued} (quick)."
+
+
+def test_a_slow_or_broken_tool_fails_plainly(monkeypatch, caplog):
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr("dispatcher.tools.TOOL_SECONDS", 0.01)
+
+    async def slow(given):
+        await asyncio.sleep(1)
+        return "late"
+
+    async def broken(given):
+        raise KeyError("x")
+
+    async def long(given):
+        return "word " * 5000
+
+    assert asyncio.run(call(Tool("slow", "", slow), "slow", {})) == ("slow took longer than 0.01 seconds, so it was stopped", True)
+    assert asyncio.run(call(Tool("broken", "", broken), "broken", {})) == ("broken failed (KeyError); it may work if tried again", True)
+    said, failed = asyncio.run(call(Tool("long", "", long), "long", {}))
+    assert not failed and said.endswith("\n\n(Cut short here.)") and len(said) < 8100
+    logged = [(r.tool, r.ok) for r in caplog.records if getattr(r, "event", None) == "tool_called"]
+    assert logged == [("slow", False), ("broken", False), ("long", True)]
+
+
+# Notes and projects
+
+def test_list_projects(box):
+    assert use(box, "list_projects") == "Projects: garden, homelab.\nNew questions go in: Automatic."
+
+
+def test_read_project_has_the_real_names(box):
+    read = use(box, "read_project", project="Homelab")  # any case
+    assert "Backups go to fileserver nightly." in read and "<HOST-1>" not in read
+    assert "- 0001-nightly-backups: Back up nightly (accepted, 4 December 2026)" in read
+    assert "- 0002-weekly: Back up weekly (superseded, 1 December 2026, superseded by 0001-nightly-backups.md)" in read
+
+
+def test_without_the_gateway_the_placeholders_stay(box):
+    box.working.gw = None
+    assert "Backups go to <HOST-1> nightly." in use(box, "read_project", project="homelab")
+
+
+def test_an_unknown_project_says_which_there_are(box):
+    with pytest.raises(ToolError, match="no project called attic; there's garden, homelab"):
+        use(box, "read_project", project="attic")
+
+
+def test_search_decisions_by_real_names(box):
+    found = use(box, "search_decisions", project="homelab", query="when do backups go to fileserver")
+    assert found.startswith("## 0001-nightly-backups: Back up nightly (2026-12-04)")
+    assert "to fileserver." in found and "Weekly" not in found  # superseded decisions aren't searched
+    assert use(box, "search_decisions", project="garden", query="tomatoes") == "No accepted decision in garden matches that."
+
+
+# Jobs
+
+def test_list_jobs(box):
+    jobs = box.jobs
+    done, _ = jobs.add("quick", "is Robin home?")
+    jobs.db.execute("UPDATE jobs SET status = 'done', finished = created, say = 'Robin left at noon.' WHERE id = ?", [done])
+    running, _ = jobs.add("think", "plan the fileserver disks", project="homelab")
+    jobs.db.execute("UPDATE jobs SET status = 'running', started = created WHERE id = ?", [running])
+    failed, _ = jobs.add("quick", "what's the weather")
+    jobs.db.execute("UPDATE jobs SET status = 'failed', finished = created, error = 'no network' WHERE id = ?", [failed])
+    held, terms = jobs.add("think", "tune Zigbee2MQTT")
+    assert terms == ["Zigbee2MQTT"]
+    assert use(box, "list_jobs").splitlines() == [
+        f"Job {held}: think, on Opus 5.5 at high effort, held until it's approved, for under a minute",
+        "  Asked: tune Zigbee2MQTT",  # held from going out, not from the house
+        f"Job {failed}: quick, on Haiku 5.5 at low effort, failed under a minute ago",
+        "  Asked: what's the weather",
+        "  Failed: no network",
+        f"Job {running}: think, on Opus 5.5 at high effort, running for under a minute, in the homelab project",
+        "  Asked: plan the fileserver disks",
+        f"Job {done}: quick, on Haiku 5.5 at low effort, done under a minute ago",
+        "  Asked: is Robin home?",
+        "  Answered: Robin left at noon."
+    ]
+
+
+def test_only_the_latest_finished_jobs_are_listed(box, monkeypatch):
+    monkeypatch.setattr("dispatcher.tools.toolbox.FINISHED_SHOWN", 2)
+    for n in range(4):
+        job, _ = box.jobs.add("quick", f"question {n}")
+        box.jobs.db.execute("UPDATE jobs SET status = 'done' WHERE id = ?", [job])
+    queued, _ = box.jobs.add("quick", "still waiting")
+    listed = use(box, "list_jobs")
+    assert [line.split(":")[0] for line in listed.splitlines() if line.startswith("Job")] == [
+        f"Job {queued}", f"Job {queued - 1}", f"Job {queued - 2}"]
+    assert use(box, "cancel_job", job=queued) and box.jobs.db.execute("DELETE FROM jobs").rowcount
+    assert use(box, "list_jobs") == "There are no jobs."
+
+
+def test_cancel_a_job(box):
+    queued, _ = box.jobs.add("think", "plan the disks")
+    assert use(box, "cancel_job", job=queued) == f"Cancelled job {queued} (think)."
+    assert box.jobs.get(queued)["status"] == "cancelled"
+    with pytest.raises(ToolError, match="is cancelled, so it can't be cancelled"):
+        use(box, "cancel_job", job=queued)
+    with pytest.raises(ToolError, match="there's no job 99"):
+        use(box, "cancel_job", job=99)
+
+
+# Where answers go
+
+def test_where_answers_go(box):
+    assert use(box, "where_answers_go") == ("Answers are following whoever spoke last.\n"
+                                            "They can go to: Study, Lounge, or Follow me.")
+    box.jobs.remember("override", "Study")
+    assert use(box, "where_answers_go").startswith("Answers are going to Study.")
+
+
+def test_send_answers_to(box):
+    assert use(box, "send_answers_to", target=" Lounge ") == "Answers will now go to Lounge."
+    assert use(box, "send_answers_to", target="Follow me") == "Answers will now follow whoever spoke last."
+    assert box.selects.chosen == ["Lounge", "Follow me"]
+    with pytest.raises(ToolError, match="no speaker, room or phone called the moon"):
+        use(box, "send_answers_to", target="the moon")

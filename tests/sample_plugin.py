@@ -1,5 +1,9 @@
-"""A plugin for the tests: a job kind, two voice actions (one that fails), and a start and stop it records."""
+"""A plugin for the tests: a job kind, two voice actions (one that fails), a tool, and a start and stop it
+records."""
 
+from typing import Any
+
+from dispatcher.tools import Tool
 from dispatcher.jobs import Job
 from dispatcher.jobs.kinds import Kind
 from dispatcher.plugins.context import Context, Plugin
@@ -31,4 +35,9 @@ def setup(ctx: Context) -> Plugin:
     ctx.add_kind("shout", Kind(shout))
     ctx.add_action("hello", hello)
     ctx.add_action("broken", broken)
+
+    async def greet(given: dict[str, Any]) -> str:
+        return f"Hello, {given['name']}."
+
+    ctx.add_tool(Tool("greet", "Greet someone by name.", greet, {"name": {"type": "string"}}, ("name",)))
     return Sample(ctx)

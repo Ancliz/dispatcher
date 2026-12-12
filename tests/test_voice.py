@@ -7,7 +7,7 @@ from types import SimpleNamespace as NS
 
 from dispatcher.jobs.kinds import Kind
 from support import announcements, answer, boom, projects, run_dispatcher, say, slow_kind, two_projects, until
-from dispatcher.voice.replies import ACKNOWLEDGEMENTS, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE
+from dispatcher.voice.replies import ACKNOWLEDGEMENTS, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE, TOOL_NOTE
 
 
 def test_voice_note_for_the_language_model(tmp_path):
@@ -369,3 +369,24 @@ def test_a_question_soon_after_an_answer_carries_on_its_conversation(tmp_path):
         return [(j["thread"], j["project"]) for j in (garden, follow, homelab, later)]
 
     assert run_dispatcher(tmp_path, body) == [(1, "garden"), (1, "garden"), (3, "homelab"), (4, None)]
+
+# The local language model's tools
+
+def test_the_local_model_s_tools(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        job_id, _ = d.jobs.add("echo", "the answer")
+        await until(lambda: d.jobs.get(job_id)["status"] == "done")
+        return (await answer(d, action="tool", tool="list_jobs"),
+                await answer(d, action="tool", tool="read_project", input={"project": "attic"}),
+                await answer(d, action="tool", tool="list_projects", input={}),
+                await answer(d, action="tool"))
+
+    jobs, failed, listed, nameless = run_dispatcher(tmp_path, body)
+    assert jobs["speech"].startswith("Job 1: echo, done under a minute ago\n  Asked: the answer")
+    assert jobs["note"] == TOOL_NOTE
+    assert failed == {"speech": "That didn't work: there's no project called attic; there's homelab.",
+                      "note": TOOL_FAILED_NOTE}
+    assert listed["speech"].startswith("Projects: homelab.")
+    assert nameless == {"speech": "Which tool?"}

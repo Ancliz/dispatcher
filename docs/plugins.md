@@ -1,7 +1,7 @@
 # Plugins
 
-A plugin adds to the dispatcher without changing it: kinds of job, voice actions, and anything it runs
-itself, such as a server or a timer. It's a Python module named in `DISPATCH_PLUGINS`. Without that
+A plugin adds to the dispatcher without changing it: kinds of job, voice actions, tools for the local
+model, and anything it runs itself, such as a server or a timer. It's a Python module named in `DISPATCH_PLUGINS`. Without that
 setting the dispatcher is exactly what it is without plugins.
 
 ## Turning one on
@@ -26,6 +26,7 @@ A plugin is a module with a `setup(ctx)` function. It adds what it brings throug
 ```python
 from dispatcher.jobs.kinds import Kind
 from dispatcher.plugins.context import Context, Plugin
+from dispatcher.tools import Tool, ToolError
 
 
 class Lights(Plugin):
@@ -40,8 +41,15 @@ def setup(ctx: Context) -> Plugin:
     async def hello(body) -> str:
         return f"Hello, {body.get('target', 'you')}."
 
+    async def lamp_state(given) -> str:
+        if given["lamp"] not in ("desk", "floor"):
+            raise ToolError("there's a desk lamp and a floor lamp")
+        return f"The {given['lamp']} lamp is on."
+
     ctx.add_kind("count", Kind(count, announce=True))
     ctx.add_action("hello", hello)
+    ctx.add_tool(Tool("lamp_state", "Say whether a lamp is on.", lamp_state,
+                      {"lamp": {"type": "string", "description": "desk or floor"}}, ("lamp",)))
     return Lights()
 ```
 
@@ -51,6 +59,12 @@ def setup(ctx: Context) -> Plugin:
 - **Voice actions** take the body Home Assistant sent and return the sentence to say, or the sentence
   and a note for the local model. One that raises says "Sorry, that didn't work." and is logged
   (`plugin_action_failed`), without what was asked.
+- **Tools** are for the local model, which calls them through a Home Assistant script (below). One
+  takes its input, checked against `properties` and `required` first, and returns text for the model
+  to answer from. Raise `ToolError` with a message when a call can't be done; anything else raised is
+  logged (`tool_error`) and the model is told it failed. A call has 9 seconds, and what it returns is
+  cut at 8,000 characters. Nothing it takes or returns leaves the house. See
+  [The local model's tools](voice.md#the-local-models-tools).
 - A name that's already taken, by the dispatcher or a plugin loaded earlier, stops the plugin loading.
 
 ## What a plugin is given
@@ -94,7 +108,30 @@ intent_script:
 
 `/voice` takes any action a plugin added, so nothing in `claude.yaml` changes.
 
-## Not yet
+A tool needs a script exposed to Assist, which the local model sees as a tool, sending the `tool`
+action with the tool's name and input:
 
-- **Tools for Claude.** Claude has no tools of ours to call yet. Plugins will add them once there's a
-  tool loop (steps 17 and 20).
+```yaml
+script:
+  lamp_state:
+    alias: Lamp state
+    description: Says whether the desk or floor lamp is on. Call it when the user asks about a lamp.
+    mode: parallel
+    fields:
+      lamp:
+        description: desk or floor
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: lamp_state
+            input:
+              lamp: "{{ lamp }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+```

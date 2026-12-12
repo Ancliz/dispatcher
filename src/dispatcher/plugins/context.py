@@ -1,7 +1,8 @@
-"""Context: what a plugin's setup is given, and how it adds job kinds and voice actions. Plugin: what
+"""Context: what a plugin's setup is given, and how it adds job kinds, voice actions and tools.
+Plugin: what
 setup may return, to be started and stopped with the service."""
 
-import argparse, logging
+import argparse, logging, re
 from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass, field
 from typing import Any
@@ -15,7 +16,11 @@ from dispatcher.notes.repo import Notes
 from dispatcher.plugins import PluginError
 from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.projects import Projects
+from dispatcher.tools import Tool
 from dispatcher.voice.commands import Reply
+
+# What a tool may be called: what Home Assistant scripts and model APIs accept
+TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 
 # A voice action: takes the body Home Assistant sent and returns what to say, or what to say and a note
 # for the local language model (see voice.commands.Voice)
@@ -52,7 +57,7 @@ class Context:
                   PrivacyGatewayError
                   when it can't run, and then nothing may be sent out of the house
 
-    Kinds and actions added here join the service only if setup returns without raising."""
+    Kinds, actions and tools added here join the service only if setup returns without raising."""
     name: str
     args: argparse.Namespace
     data: str
@@ -66,8 +71,10 @@ class Context:
     gateway: Callable[[], PrivacyGateway]
     taken_kinds: Collection[str] = ()
     taken_actions: Collection[str] = ()
+    taken_tools: Collection[str] = ()
     kinds: dict[str, Kind] = field(default_factory=dict[str, Kind])
     actions: dict[str, Action] = field(default_factory=dict[str, Action])
+    tools: dict[str, Tool] = field(default_factory=dict[str, Tool])
 
     def add_kind(self, name: str, kind: Kind) -> None:
         """A kind of job, for POST /jobs and `jobs.add`."""
@@ -81,3 +88,14 @@ class Context:
         if name in self.taken_actions or name in self.actions:
             raise PluginError(f"there's already a voice action called {name!r}")
         self.actions[name] = action
+
+    def add_tool(self, tool: Tool) -> None:
+        """A tool for the local language model, which calls it through a Home Assistant script that sends
+        {"action": "tool", "tool": tool.name, "input": {...}} to /voice (see tools.toolbox). Nothing it
+        takes or returns leaves the house. Raise ToolError with a message for the model when a call
+        can't be done."""
+        if tool.name in self.taken_tools or tool.name in self.tools:
+            raise PluginError(f"there's already a tool called {tool.name!r}")
+        if not TOOL_NAME.fullmatch(tool.name):
+            raise PluginError(f"{tool.name!r} isn't a tool name: use letters, digits, - and _, up to 64")
+        self.tools[tool.name] = tool

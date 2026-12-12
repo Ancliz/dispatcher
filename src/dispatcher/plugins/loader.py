@@ -5,6 +5,7 @@ import importlib, logging
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from dispatcher.tools import Tool
 from dispatcher.jobs.kinds import Kind
 from dispatcher.plugins import PluginError
 from dispatcher.plugins.context import Action, Context, Plugin
@@ -27,14 +28,14 @@ def guarded(plugin: str, name: str, action: Action) -> Action:
 
 
 class Plugins:
-    """The plugins that loaded, by name. `load` adds each one's kinds and actions to the dicts given."""
+    """The plugins that loaded, by name. `load` adds each one's kinds, actions and tools to the dicts given."""
 
     def __init__(self) -> None:
         self.loaded: dict[str, Plugin | None] = {}
         self.started: list[str] = []
 
     def load(self, names: Sequence[str], context: Callable[[str], Context],
-             kinds: dict[str, Kind], actions: dict[str, Action]) -> None:
+             kinds: dict[str, Kind], actions: dict[str, Action], tools: dict[str, Tool]) -> None:
         for name in names:
             if name in self.loaded:
                 continue
@@ -53,9 +54,12 @@ class Plugins:
                 continue
             kinds.update(ctx.kinds)
             actions.update({action: guarded(name, action, run) for action, run in ctx.actions.items()})
+            tools.update(ctx.tools)
             self.loaded[name] = plugin
-            log.info("loaded plugin %s, with %d kind(s) of job and %d voice action(s)", name, len(ctx.kinds), len(ctx.actions),
-                     extra={"event": "plugin_loaded", "plugin": name, "kinds": sorted(ctx.kinds), "actions": sorted(ctx.actions)})
+            log.info("loaded plugin %s, with %d kind(s) of job, %d voice action(s) and %d tool(s)", name, len(ctx.kinds),
+                     len(ctx.actions), len(ctx.tools),
+                     extra={"event": "plugin_loaded", "plugin": name, "kinds": sorted(ctx.kinds), "actions": sorted(ctx.actions),
+                            "tools": sorted(ctx.tools)})
 
     async def start(self) -> None:
         for name, plugin in self.loaded.items():

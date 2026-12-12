@@ -2,7 +2,8 @@
 knows nothing about any of them; without DISPATCH_PLUGINS the service is exactly what it is without
 this package.
 
-    context.py   Context: what a plugin is given, and how it adds job kinds and voice actions; Plugin
+    context.py   Context: what a plugin is given, and how it adds job kinds, voice actions and
+                 tools; Plugin
     loader.py    Plugins: loads the modules named, and starts and stops them
 
 A plugin is a module with a `setup(ctx)` function. It adds what it brings through `ctx`, and returns

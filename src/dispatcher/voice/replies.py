@@ -34,3 +34,8 @@ THINK_NOTE = ("Claude has the question and will say its answer aloud by itself o
 def spoken_list(items: list[str], last: str = "and") -> str:
     """"a", "a and b", "a, b and c"; or with last="or", "a, b or c"."""
     return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" {last} " + items[-1]
+
+# Sent to the local language model with what one of its tools returned, which is text to answer from
+TOOL_NOTE = ("That is for you to answer from, not to read out. Answer what the user asked from it, briefly and "
+             "in plain speech, without lists or markdown.")
+TOOL_FAILED_NOTE = "Tell the user briefly that it didn't work, and why."

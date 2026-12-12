@@ -17,7 +17,9 @@ from dispatcher.jobs.store import Jobs
 from dispatcher.notes import NotesError
 from dispatcher.notes.inference import Inference
 from dispatcher.privacy import PrivacyGatewayError, same
-from dispatcher.voice.replies import ACKNOWLEDGEMENTS, HOLD_ON, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, spoken_list
+from dispatcher.tools.toolbox import Toolbox
+from dispatcher.voice.replies import (ACKNOWLEDGEMENTS, HOLD_ON, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE,
+                                      TOOL_NOTE, spoken_list)
 
 # How long a question waits for you to say which project it's about, in seconds
 PICK_WAIT = 180
@@ -63,23 +65,25 @@ class Voice:
         follow   send updates wherever you are
         project  {"target": ...}: put new questions in a project, "automatic" or "no project"
         create   {"target": ...}: make a project and put new questions in it
+        tool     {"tool": ..., "input": {...}}: one of the local language model's tools (see tools.toolbox)
 
     `projects()` lists the notes projects, `project_for(text)` says which one a new question goes in,
-    and `create_project(name)` makes one, as service.projects.Projects does."""
+    and `create_project(name)` makes one, as service.projects.Projects does. `toolbox` has the tools."""
 
     def __init__(self, house: House, jobs: Jobs, projects: Callable[[], list[str]],
                  project_for: Callable[[str], Inference],
-                 create_project: Callable[[str], Awaitable[tuple[str, str | None]]]):
+                 create_project: Callable[[str], Awaitable[tuple[str, str | None]]], toolbox: Toolbox):
         self.house = house
         self.jobs = jobs
         self.projects = projects
         self.project_for = project_for
         self.create_project = create_project
+        self.toolbox = toolbox
         self.pending: Pending | None = None
         self.actions: dict[str, Callable[[dict[str, Any]], Awaitable[Reply]]] = {
             "ask": self.ask, "latest": self.latest, "approve": self.approve, "cancel": self.cancel,
             "updates": self.updates, "follow": self.follow, "project": self.project, "pick": self.pick,
-            "more": self.more, "create": self.create}
+            "more": self.more, "create": self.create, "tool": self.tool}
 
     async def act(self, action: str, body: dict[str, Any]) -> tuple[str, str | None]:
         """Do one of the actions. Returns the sentence to say, and the note for the local language
@@ -257,3 +261,11 @@ class Voice:
                 "exists": f"There's already a project called {named}, so Claude's questions will go in that.",
                 "named": "That name has a real name in it, which can't go in Claude's notes. Try another.",
                 "unnamed": "A project name needs letters or numbers in it."}.get(outcome, "Sorry, I couldn't make that project.")
+
+    async def tool(self, body: dict[str, Any]) -> Reply:
+        """What the tool says isn't for reading out as it is, so the note tells the model to answer from it."""
+        name = body.get("tool")
+        if not isinstance(name, str) or not name.strip():
+            return "Which tool?"
+        result, failed = await self.toolbox.use(name.strip(), body.get("input"))
+        return (f"That didn't work: {result}.", TOOL_FAILED_NOTE) if failed else (result, TOOL_NOTE)

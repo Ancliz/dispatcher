@@ -10,14 +10,16 @@ model's first choice is read: no tool is ever run, so nothing in the house chang
         --instructions data/private/instructions.md
 
 --instructions replaces your own part of the agent's instructions (everything before Home
-Assistant's "You ARE equipped" text) with the file's text, and the ask_claude tool always takes
-its descriptions from homeassistant/config/packages/claude.yaml, so both can be tried before Home
-Assistant is changed. Run the candidate first and the real prompt last, so the model's cache and the
-primer's last_request.json are left holding the prompt Home Assistant actually uses.
+Assistant's "You ARE equipped" text) with the file's text. The package's scripts then take their
+descriptions from homeassistant/config/packages/claude.yaml, and the ones Home Assistant doesn't
+offer yet are added, so both can be tried before Home Assistant is changed. Run the candidate first
+and the real prompt last, so the model's cache and the primer's last_request.json are left holding
+the prompt Home Assistant actually uses.
 
 The cases file is a list of {say, route}, where route is claude (handed to Claude), answer
-(Claude's last answer repeated), create (a new project), house (any other tool) or local (no tool),
-or a list of those, and an optional before: [question, reply, ...]
+(Claude's last answer repeated), create (a new project), one of the dispatcher's tools (list_projects,
+read_project, search_decisions, list_jobs, cancel_job, where_answers_go, send_answers_to), house (any
+other tool) or local (no tool), or a list of those, and an optional before: [question, reply, ...]
 for the conversation so far.
 """
 
@@ -31,39 +33,57 @@ PACKAGE = HERE.parent / "homeassistant" / "config" / "packages" / "claude.yaml"
 HA_TEXT = "You ARE equipped"  # where Home Assistant's own instructions start
 
 
-def with_package(tools):
-    """The tools with ask_claude's and claude_answer's descriptions taken from the package, and the
-    package's claude_create_project added if Home Assistant doesn't offer it yet."""
+def package_scripts():
+    """The package's scripts, by name."""
     class Loader(yaml.SafeLoader):
         pass
     Loader.add_constructor("!secret", lambda loader, node: None)  # Home Assistant's tag, not needed here
-    scripts = yaml.load(PACKAGE.read_text(), Loader)["script"]
-    script = scripts["ask_claude"]
-    for tool in tools:
-        f = tool["function"]
-        if f["name"] == "script__ask_claude":
-            f["description"] = " ".join(script["description"].split())
-            props = f["parameters"]["properties"]
-            for name, field in script["fields"].items():
-                if name in props:
-                    props[name]["description"] = field["description"]
-        elif f["name"] == "script__claude_answer":
-            f["description"] = " ".join(scripts["claude_answer"]["description"].split())
-    if not any(t["function"]["name"] == "script__claude_create_project" for t in tools):
-        create = scripts["claude_create_project"]
-        # As Home Assistant describes a script with fields; it goes with the other scripts
-        tool = {"type": "function", "function": {
-            "name": "script__claude_create_project", "description": " ".join(create["description"].split()),
-            "parameters": {"type": "object", "required": list(create["fields"]),
-                           "properties": {n: {"type": "string", "description": f["description"]} for n, f in create["fields"].items()}}}}
-        at = next((i for i, t in enumerate(tools) if t["function"]["name"] == "script__claude_pick_project"), len(tools))
-        tools.insert(at + 1, tool)
-    return tools
+    return yaml.load(PACKAGE.read_text(), Loader)["script"]
+
+
+def tool_of(script):
+    """The dispatcher tool a script calls, such as list_jobs, or None if it isn't a tool script."""
+    body = script["sequence"][0].get("data", {}).get("body", {})
+    return body.get("tool") if body.get("action") == "tool" else None
+
+
+# A script field's selector, as the JSON Schema type Home Assistant gives the model
+SELECTOR_TYPES = {"text": "string", "number": "integer", "boolean": "boolean"}
+
+
+def with_package(tools):
+    """The tools with every package script's descriptions taken from the package, and the scripts
+    Home Assistant doesn't offer yet added, after the other scripts, as Home Assistant describes them."""
+    scripts = package_scripts()
+    offered = {t["function"]["name"]: t for t in tools}
+    added = []
+    for name, script in scripts.items():
+        if name == "claude_voice":
+            continue  # not exposed: the other scripts call it
+        description = " ".join(script["description"].split())
+        fields = script.get("fields") or {}
+        tool = offered.get(f"script__{name}")
+        if tool is not None:
+            tool["function"]["description"] = description
+            props = tool["function"]["parameters"]["properties"]
+            for field, spec in fields.items():
+                if field in props:
+                    props[field]["description"] = spec["description"]
+            continue
+        properties = {field: {"type": SELECTOR_TYPES.get(next(iter(spec["selector"])), "string"),
+                              "description": spec["description"]} for field, spec in fields.items()}
+        added.append({"type": "function", "function": {
+            "name": f"script__{name}", "description": description,
+            "parameters": {"type": "object", "required": [f for f, spec in fields.items() if spec.get("required")],
+                           "properties": properties}}})
+    at = max((i for i, t in enumerate(tools) if t["function"]["name"].startswith("script__")), default=len(tools) - 1)
+    return tools[:at + 1] + added + tools[at + 1:]
 
 
 def route_of(message, names):
-    """claude (handed to Claude), answer (Claude's last answer repeated), house (any other tool),
-    local (no tool) or invalid (a tool that doesn't exist), and the call made."""
+    """claude (handed to Claude), answer (Claude's last answer repeated), create (a new project), the
+    dispatcher tool a script calls (list_jobs, read_project and so on), house (any other tool), local
+    (no tool) or invalid (a tool that doesn't exist), and the call made."""
     calls = message.get("tool_calls") or []
     if not calls:
         return "local", ""
@@ -77,6 +97,9 @@ def route_of(message, names):
         return "answer", call
     if name in ("script__claude_create_project", "intent_script__ClaudeCreateProject"):
         return "create", call
+    script = package_scripts().get(name.removeprefix("script__"))
+    if script is not None and tool_of(script):
+        return tool_of(script), call
     return "house", call
 
 
