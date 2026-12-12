@@ -41,6 +41,7 @@ class FakeHA:
         self.sockets = []
         self.fail = None  # an HTTP status to answer service calls with
         self.failing = set()  # entity ids whose service calls are refused, as a player that can't play is
+        self.answer = None  # the answer id ask_question hears, or None for one that matched nothing
 
     async def service(self, request):
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
@@ -54,6 +55,9 @@ class FakeHA:
                                      status=400)
         if (domain, service) == ("input_select", "select_option"):
             await self.change(data["entity_id"], data["option"])
+        if "return_response" in request.query:
+            heard = {"id": self.answer, "sentence": self.answer or "purple", "slots": {}}
+            return web.json_response({"changed_states": [], "service_response": heard})
         return web.json_response([])
 
     async def change(self, entity_id, state):

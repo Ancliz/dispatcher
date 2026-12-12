@@ -6,12 +6,17 @@ Assistant scripts that send {"action": "tool", "tool": ..., "input": {...}} to /
 
 A tool is a name, a description saying when to call it, the JSON Schema of what it takes, and an async
 function that does it and returns text for the model to answer from. A ToolError's message goes back
-as a failed call; any other exception is logged and goes back as a plain failure."""
+as a failed call; any other exception is logged and goes back as a plain failure.
+
+Anything destructive (deleting, cancelling, sending data out of the house, running commands on other
+machines, pushing code, changing the network, spending money) has a `confirm` function, which says the
+call back as a question. Such a call doesn't run when the model makes it: the satellite asks the
+question, and it runs only if you say yes. The model never hears the answer, so it can't give it."""
 
 import asyncio, logging, time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NamedTuple, Protocol
 
 log = logging.getLogger("dispatcher.tools")
 
@@ -34,17 +39,35 @@ class ToolError(Exception):
 
 
 Run = Callable[[dict[str, Any]], Awaitable[str]]
+# Says a call back as a question, from its checked input: "Cancel job 4, the think question 'plan the
+# disks'?". It may raise ToolError if the call can't be done, and then nothing is asked
+Ask = Callable[[dict[str, Any]], Awaitable[str]]
+
+
+class Confirmer(Protocol):
+    """Asks for a spoken yes, as house.House does."""
+
+    def confirm(self, question: str, then: Callable[[bool | None], Awaitable[str]]) -> bool: ...
+
+
+class Said(NamedTuple):
+    """What a call says, whether it failed, and whether it's waiting for a spoken yes instead of running."""
+    text: str
+    failed: bool
+    asking: bool = False
 
 
 @dataclass(frozen=True)
 class Tool:
     """One tool. `properties` and `required` are the JSON Schema of its input, an object that takes
-    nothing else; `call` checks the input against them before the tool runs."""
+    nothing else; `call` checks the input against them before the tool runs. `confirm`, for anything
+    destructive, says a call back as a question, and the call waits for a spoken yes."""
     name: str
     description: str
     run: Run
     properties: dict[str, Any] = field(default_factory=dict[str, Any])
     required: tuple[str, ...] = ()
+    confirm: Ask | None = None
 
 
 def checked(tool: Tool, given: Any) -> dict[str, Any]:
@@ -70,15 +93,17 @@ def checked(tool: Tool, given: Any) -> dict[str, Any]:
     return given
 
 
-async def call(tool: Tool | None, name: str, given: Any) -> tuple[str, bool]:
-    """Run one call; returns what to tell the model, and whether it failed. Logs the tool's name, how
-    long it took and whether it worked, never what it was given or returned."""
+async def call(tool: Tool | None, name: str, given: Any, asking: bool = False) -> tuple[str, bool]:
+    """Run one call, or with `asking`, only its confirm function, for the question; returns what to
+    tell the model, and whether it failed. Logs the tool's name, how long it took and whether it
+    worked, never what it was given or returned."""
     began = time.perf_counter()
     failed = True
     try:
         if tool is None:
             raise ToolError(f"there's no tool called {name}")
-        result = await asyncio.wait_for(tool.run(checked(tool, given)), TOOL_SECONDS)
+        run = tool.confirm if asking and tool.confirm else tool.run
+        result = await asyncio.wait_for(run(checked(tool, given)), TOOL_SECONDS)
         if len(result) > TOOL_CHARS:
             result = result[:TOOL_CHARS] + "\n\n(Cut short here.)"
         failed = False
@@ -90,6 +115,7 @@ async def call(tool: Tool | None, name: str, given: Any) -> tuple[str, bool]:
         log.exception("the %s tool failed", name, extra={"event": "tool_error", "tool": name})
         result = f"{name} failed ({type(err).__name__}); it may work if tried again"
     seconds = round(time.perf_counter() - began, 3)
-    log.info("%s %s in %.1f s", name, "failed" if failed else "answered", seconds,
-             extra={"event": "tool_called", "tool": name, "ok": not failed, "seconds": seconds, "chars": len(result)})
+    log.info("%s %s in %.1f s", name, "failed" if failed else "asked" if asking else "answered", seconds,
+             extra={"event": "tool_called", "tool": name, "ok": not failed, "seconds": seconds, "chars": len(result),
+                    "asking": asking})
     return result, failed

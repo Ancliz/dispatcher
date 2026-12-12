@@ -272,7 +272,8 @@ script:
     description: >-
       Cancels a job by its number. Call list_jobs first to find which job the
       user means, such as "the Opus one" or "the one about backups". Only when the user asks to
-      cancel or stop one.
+      cancel or stop one. Nothing is cancelled until the user says yes to the satellite's own
+      question, which you won't hear, so say only what this returns.
     icon: mdi:cancel
     mode: parallel
     fields:

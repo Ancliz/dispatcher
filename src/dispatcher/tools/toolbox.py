@@ -3,10 +3,11 @@ queued, running or recently answered, and cancelling one), and where answers are
 jobs are the household's one memory, whichever model or agent did the work, so the tools speak of
 them without naming one. Plugins add theirs to `extra`.
 
-Nothing here leaves the house, so nothing is redacted. The notes hold placeholders such as <HOST-1>,
+Cancelling a job is destructive, so it waits for a spoken yes (see tools). Nothing here leaves the
+house, so nothing is redacted. The notes hold placeholders such as <HOST-1>,
 so what a tool returns has the real names put back when the gateway can run."""
 
-import re
+import logging, re
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from typing import Any
@@ -22,7 +23,13 @@ from dispatcher.notes.index import Index
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
-from dispatcher.tools import Tool, ToolError, call
+from dispatcher.tools import Confirmer, Said, Tool, ToolError, call
+
+log = logging.getLogger("dispatcher.tools")
+
+# Said where the question was asked, after the answer
+LEFT = "Okay, I've left it."
+UNHEARD = "I didn't hear a yes, so I've left it."
 
 # list_jobs shows every job that isn't finished, and this many of the latest that are
 FINISHED_SHOWN = 8
@@ -59,16 +66,18 @@ def short(text: str | None, chars: int = JOB_TEXT) -> str:
 
 class Toolbox:
     """`routes` say which model each kind of job asks, for telling jobs apart ("the Opus one").
-    `gateway` gives the redaction gateway, or raises PrivacyGatewayError when it can't run."""
+    `gateway` gives the redaction gateway, or raises PrivacyGatewayError when it can't run, and
+    `confirmer` asks for a spoken yes before a destructive call runs."""
 
     def __init__(self, jobs: Jobs, notes: Notes, index: Index, selects: Selects, routes: Sequence[Route],
-                 gateway: Callable[[], PrivacyGateway]):
+                 gateway: Callable[[], PrivacyGateway], confirmer: Confirmer):
         self.jobs = jobs
         self.notes = notes
         self.index = index
         self.selects = selects
         self.routes = {route.name: route for route in routes}
         self.gateway = gateway
+        self.confirmer = confirmer
         self.extra: dict[str, Tool] = {}  # plugins' tools, by name
         self.core = {tool.name: tool for tool in self.tools()}
 
@@ -76,14 +85,44 @@ class Toolbox:
         """Every tool's name, for plugins to avoid."""
         return frozenset(self.core) | frozenset(self.extra)
 
-    async def use(self, name: str, given: Any) -> tuple[str, bool]:
-        """Run the tool `name` with `given`; returns what it says, with real names in place of the
-        notes' placeholders, and whether it failed."""
-        result, failed = await call(self.core.get(name) or self.extra.get(name), name, given)
+    async def use(self, name: str, given: Any) -> Said:
+        """Run the tool `name` with `given`, or for a destructive one, ask for a spoken yes first. What
+        it says has real names in place of the notes' placeholders."""
+        tool = self.core.get(name) or self.extra.get(name)
+        if tool is not None and tool.confirm is not None:
+            return await self.ask_first(tool, given)
+        result, failed = await call(tool, name, given)
+        return Said(self.restored(result), failed)
+
+    def restored(self, text: str) -> str:
         try:
-            return self.gateway().restore(result), failed
+            return self.gateway().restore(text)
         except PrivacyGatewayError:
-            return result, failed
+            return text
+
+    async def ask_first(self, tool: Tool, given: Any) -> Said:
+        """Have the satellite ask the call's question, and run the call only if you say yes. Nothing is
+        kept for later: the yes comes back to this one question, and the satellite says the outcome."""
+        question, failed = await call(tool, tool.name, given, asking=True)
+        question = self.restored(question)
+        if failed:
+            return Said(question, True)
+
+        async def then(answer: bool | None) -> str:
+            log.info("%s: %s", tool.name, {True: "yes", False: "no", None: "no answer"}[answer],
+                     extra={"event": "confirm_answered", "tool": tool.name,
+                            "answer": {True: "yes", False: "no", None: None}[answer]})
+            if answer is not True:
+                return LEFT if answer is False else UNHEARD
+            result, failed = await call(tool, tool.name, given)
+            result = self.restored(result)
+            return f"That didn't work: {result}." if failed else result
+
+        if not self.confirmer.confirm(question, then):
+            return Said(f"{tool.name} needs a spoken yes on a satellite, and there's none to ask on, so nothing was done",
+                        True)
+        log.info("asked to confirm %s", tool.name, extra={"event": "confirm_asked", "tool": tool.name})
+        return Said(question, False, asking=True)
 
     def tools(self) -> list[Tool]:
         project = {"type": "string", "description": "The project's name, as list_projects gives it"}
@@ -98,9 +137,9 @@ class Toolbox:
                  ("project", "query")),
             Tool("list_jobs", "List the jobs that are queued, held, running or recently finished, newest first, "
                  "with each one's number, kind, model, how long ago, project, what was asked and the answer.", self.list_jobs),
-            Tool("cancel_job", "Cancel a job that's queued, held or running, by its number from "
-                 "list_jobs.", self.cancel_job, {"job": {"type": "integer", "description": "The job's number"}},
-                 ("job",)),
+            Tool("cancel_job", "Cancel a job that's queued, held or running, by its number from list_jobs. It "
+                 "waits for a spoken yes.", self.cancel_job, {"job": {"type": "integer", "description": "The job's number"}},
+                 ("job",), self.ask_cancel),
             Tool("where_answers_go", "Say where answers are spoken now, and every place they can go.",
                  self.where_answers_go),
             Tool("send_answers_to", "Send answers and updates to one speaker, room or phone from now on, "
@@ -187,6 +226,15 @@ class Toolbox:
                 lines.append(f"  Failed: {short(job['error'])}")
         return "\n".join(lines) or "There are no jobs."
 
+    async def ask_cancel(self, given: dict[str, Any]) -> str:
+        job_id = given["job"]
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise ToolError(f"there's no job {job_id}")
+        if job["status"] not in ("queued", "held", "running"):
+            raise ToolError(f"job {job_id} is {job['status']}, so it can't be cancelled")
+        return f"Cancel job {job_id}, the {job['kind']} question \"{short(job['request'], 80)}\"?"
+
     async def cancel_job(self, given: dict[str, Any]) -> str:
         job_id = given["job"]
         try:
@@ -195,7 +243,7 @@ class Toolbox:
             raise ToolError(f"there's no job {job_id}") from None
         except Conflict as err:
             raise ToolError(str(err)) from None
-        return f"Cancelled job {job_id} ({job['kind']})."
+        return f"Okay, I've cancelled job {job_id}, the {job['kind']} question."
 
     async def where_answers_go(self, given: dict[str, Any]) -> str:
         choice = self.jobs.recall("override") or FOLLOW_ME

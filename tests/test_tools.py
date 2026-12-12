@@ -51,6 +51,26 @@ class FakeSelects:
         return target
 
 
+class FakeConfirmer:
+    """Keeps the question asked and what to do with the answer, for the test to answer; or with
+    `satellite` false, has nowhere to ask."""
+
+    def __init__(self):
+        self.satellite = True
+        self.asked = []
+
+    def confirm(self, question, then):
+        if not self.satellite:
+            return False
+        self.asked.append((question, then))
+        return True
+
+    def answer(self, answer):
+        """Answer the last question, as you would aloud; returns what the satellite then says."""
+        question, then = self.asked.pop()
+        return asyncio.run(then(answer))
+
+
 @pytest.fixture
 def box(tmp_path):
     (tmp_path / "private").mkdir()
@@ -77,16 +97,18 @@ def box(tmp_path):
             raise PrivacyGatewayError("broken")
         return working.gw
 
-    toolbox = Toolbox(jobs, store, Index(store, str(tmp_path / "notes.db")), selects, ROUTES, gateway)
-    return NS(toolbox=toolbox, jobs=jobs, gw=gw, selects=selects, working=working)
+    confirmer = FakeConfirmer()
+    toolbox = Toolbox(jobs, store, Index(store, str(tmp_path / "notes.db")), selects, ROUTES, gateway, confirmer)
+    return NS(toolbox=toolbox, jobs=jobs, gw=gw, selects=selects, working=working, confirmer=confirmer)
 
 
 def use(box, name, **given):
-    """Call one tool as the local model does; returns what it says, or raises ToolError with its message."""
-    result, failed = asyncio.run(box.toolbox.use(name, given))
-    if failed:
-        raise ToolError(result)
-    return result
+    """Call one tool as the local model does; returns what it says, or the question a destructive one
+    asks, or raises ToolError with its message."""
+    said = asyncio.run(box.toolbox.use(name, given))
+    if said.failed:
+        raise ToolError(said.text)
+    return said.text
 
 
 def test_every_tool_is_offered(box):
@@ -113,13 +135,13 @@ def test_a_call_s_input_is_checked(box):
         use(box, "cancel_job", job="the Opus one")
     with pytest.raises(ToolError, match="project must be a string"):
         use(box, "read_project", project=3)
-    assert asyncio.run(box.toolbox.use("list_projects", None))[1] is False  # no input at all is fine
-    assert asyncio.run(box.toolbox.use("list_projects", "x")) == ("the input must be an object", True)
+    assert asyncio.run(box.toolbox.use("list_projects", None)).failed is False  # no input at all is fine
+    assert asyncio.run(box.toolbox.use("list_projects", "x")) == ("the input must be an object", True, False)
 
 
 def test_a_number_may_come_as_digits(box):
     queued, _ = box.jobs.add("quick", "x")
-    assert use(box, "cancel_job", job=f" {queued}") == f"Cancelled job {queued} (quick)."
+    assert use(box, "cancel_job", job=f" {queued}") == f"Cancel job {queued}, the quick question \"x\"?"
 
 
 def test_a_slow_or_broken_tool_fails_plainly(monkeypatch, caplog):
@@ -209,18 +231,52 @@ def test_only_the_latest_finished_jobs_are_listed(box, monkeypatch):
     listed = use(box, "list_jobs")
     assert [line.split(":")[0] for line in listed.splitlines() if line.startswith("Job")] == [
         f"Job {queued}", f"Job {queued - 1}", f"Job {queued - 2}"]
-    assert use(box, "cancel_job", job=queued) and box.jobs.db.execute("DELETE FROM jobs").rowcount
+    box.jobs.db.execute("DELETE FROM jobs")
     assert use(box, "list_jobs") == "There are no jobs."
 
 
-def test_cancel_a_job(box):
-    queued, _ = box.jobs.add("think", "plan the disks")
-    assert use(box, "cancel_job", job=queued) == f"Cancelled job {queued} (think)."
+def test_cancelling_a_job_waits_for_a_spoken_yes(box, caplog):
+    caplog.set_level(logging.INFO)
+    queued, _ = box.jobs.add("think", "plan the fileserver disks")
+    said = asyncio.run(box.toolbox.use("cancel_job", {"job": queued}))
+    assert said == (f"Cancel job {queued}, the think question \"plan the fileserver disks\"?", False, True)
+    assert box.jobs.get(queued)["status"] == "queued"  # nothing done when the model calls it
+    assert box.confirmer.answer(None) == "I didn't hear a yes, so I've left it."
+    use(box, "cancel_job", job=queued)
+    assert box.confirmer.answer(False) == "Okay, I've left it."
+    assert box.jobs.get(queued)["status"] == "queued"
+    use(box, "cancel_job", job=queued)
+    assert box.confirmer.answer(True) == f"Okay, I've cancelled job {queued}, the think question."
     assert box.jobs.get(queued)["status"] == "cancelled"
+    events = [(r.event, getattr(r, "answer", None)) for r in caplog.records
+              if getattr(r, "event", "").startswith("confirm_")]
+    assert events == [("confirm_asked", None), ("confirm_answered", None), ("confirm_asked", None),
+                      ("confirm_answered", "no"), ("confirm_asked", None), ("confirm_answered", "yes")]
+
+
+def test_a_cancel_that_cant_be_done_isnt_asked(box):
+    queued, _ = box.jobs.add("think", "plan the disks")
+    asyncio.run(box.jobs.cancel(queued))
     with pytest.raises(ToolError, match="is cancelled, so it can't be cancelled"):
         use(box, "cancel_job", job=queued)
     with pytest.raises(ToolError, match="there's no job 99"):
         use(box, "cancel_job", job=99)
+    assert box.confirmer.asked == []
+
+
+def test_a_job_finished_before_the_yes_is_said_so(box):
+    queued, _ = box.jobs.add("think", "plan the disks")
+    use(box, "cancel_job", job=queued)
+    asyncio.run(box.jobs.cancel(queued))
+    assert box.confirmer.answer(True) == f"That didn't work: job {queued} is cancelled, so it can't be cancelled."
+
+
+def test_without_a_satellite_nothing_destructive_runs(box):
+    box.confirmer.satellite = False
+    queued, _ = box.jobs.add("think", "plan the disks")
+    with pytest.raises(ToolError, match="needs a spoken yes on a satellite, and there's none to ask on"):
+        use(box, "cancel_job", job=queued)
+    assert box.jobs.get(queued)["status"] == "queued"
 
 
 # Where answers go

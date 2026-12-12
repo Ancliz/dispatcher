@@ -37,7 +37,10 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `refused` | warning | Claude declined: `category`, and the `reply` fields |
 | `cut_short` | warning | The answer reached its token limit; the `reply` fields |
 | `captured` | info | `kind`; capture mode saved a request instead of sending it |
-| `tool_called` | info | The local model called a tool: `tool`, `ok`, `seconds`, `chars` (of the result); never what it was given or returned |
+| `tool_called` | info | The local model called a tool: `tool`, `ok`, `seconds`, `chars` (of the result), `asking` (only its question was made, for a spoken yes); never what it was given or returned |
+| `confirm_asked` | info | `tool`; a destructive call is waiting for a spoken yes |
+| `confirm_answered` | info | `tool`, `answer` (`yes`, `no`, or null for anything else or nothing); it ran only on `yes` |
+| `confirm_failed` | error | `satellite`, `reason`: the question couldn't be asked, so nothing was done |
 | `tool_error` | error | `tool`; the traceback: a tool raised something other than a `ToolError` |
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |
 | `approved` | warning | `job`, `kind`; the terms are in `msg` |

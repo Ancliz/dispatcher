@@ -69,7 +69,7 @@ Everything else goes to Claude: call script__ask_claude with exactly what the us
 If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
 For example, all of these go to Claude: "why does my container keep restarting", "should I water the garden today", "help me plan the next step of the network project", "which one would you use", "tell me a joke". But "what's the network project up to" is script__read_project, "remind me what we decided about the shed" is script__search_decisions, and "cancel the Opus one" is script__list_jobs, then script__cancel_job.
 Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said. Never call it after script__ask_claude: Claude's new answer is spoken by itself when it's ready.
-To create, make or start a project (a folder in Claude's memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
+To create, make or start a project (a folder in the shared memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
 Every reply is read aloud by text-to-speech, so write only plain spoken sentences: no markdown, bold, headings, bullet or numbered lists, tables, emoji, links or code. Write symbols, units and abbreviations the way they're said ("twenty degrees", "per cent", "kilometres an hour", "for example"), and turn what would be a list into a sentence.
 ```
 
@@ -127,7 +127,7 @@ use them.
 | `read_project` | A project's `state.md` and its decisions |
 | `search_decisions` | A project's accepted decisions that match some words, in full |
 | `list_jobs` | The jobs that are queued, held or running, and the latest 8 finished: each one's number, model ("think, on Opus 5.5 at high effort"), age, project, request and answer |
-| `cancel_job` | Cancels a job by its number, so "cancel the Opus one" works after `list_jobs` |
+| `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |
 | `where_answers_go` | Where answers go now, and every place they can go |
 | `send_answers_to` | Sends them to one place, or "Follow me" |
 
@@ -140,6 +140,18 @@ the notes' placeholders, such as `<HOST-1>`, are turned back into the real names
 mentioning architecture shows its request. Calls work while local only is on. A call has 9 seconds,
 under the REST command's 10, and what it returns is cut at 8,000 characters (a project's `state.md`
 at 6,000). Each call is logged as `tool_called`, without what it was given or returned.
+
+### A spoken yes for anything destructive
+
+A destructive tool, `cancel_job` among the core's, doesn't run when the model calls it. The model is
+told to say "Hold on." and stop; once the satellite has said it, the satellite asks the call back as a
+question ("Cancel job 4, the think question "plan the disks"?") with Home Assistant's
+`assist_satellite.ask_question`, and listens. Home Assistant matches what you say against yes and no
+sentences ("yes", "do it", "go ahead", "no", "leave it" and so on), and the answer comes back to the
+dispatcher, never to the model, so the model can't confirm anything itself. On yes the call runs and
+the satellite says the outcome; on no, anything else or silence, it says it's left it. Without a
+satellite to ask on, as from the phone, a destructive call is refused. It needs a satellite that can
+start a conversation (as conversation mode does) and Home Assistant 2025.7 or later.
 
 Approving a held job isn't a tool. "Send it anyway" stays the way to send one.
 

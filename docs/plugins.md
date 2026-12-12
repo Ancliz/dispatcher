@@ -65,6 +65,13 @@ def setup(ctx: Context) -> Plugin:
   logged (`tool_error`) and the model is told it failed. A call has 9 seconds, and what it returns is
   cut at 8,000 characters. Nothing it takes or returns leaves the house. See
   [The local model's tools](voice.md#the-local-models-tools).
+- **Anything destructive needs a spoken yes:** deleting, cancelling, sending data out of the house,
+  running commands on other machines, copying files to or from them, pushing or merging code, changing
+  the network, spending money. Give such a tool `confirm`, an async function that takes the checked
+  input and says the call back as a question ("Delete the 3 old backups on the NAS?"), or raises
+  `ToolError` if it can't be done. The call doesn't run when the model makes it: the satellite asks
+  the question, and it runs only on a yes there. Reading things, and changes that are easily undone,
+  need no `confirm`.
 - A name that's already taken, by the dispatcher or a plugin loaded earlier, stops the plugin loading.
 
 ## What a plugin is given

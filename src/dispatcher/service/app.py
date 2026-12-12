@@ -64,7 +64,8 @@ class Dispatcher:
         self.jobs.kinds.update({"echo": echo(args.echo_seconds), "redact": redacting(self.ready_gateway),
                                 **{route.name: asker.kind(route) for route in routes}})
         self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
-        self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway)
+        self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway,
+                               self.house)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox)
         self.plugins = Plugins()

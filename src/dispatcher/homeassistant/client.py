@@ -59,6 +59,28 @@ class Client:
         except (aiohttp.ClientError, TimeoutError) as err:
             raise HomeAssistantError(f"cannot call {domain}.{service}: {type(err).__name__}: {err}") from None
 
+    async def ask(self, satellite: str, question: str, answers: dict[str, list[str]]) -> str | None:
+        """Have a satellite say `question` and listen for the answer (assist_satellite.ask_question).
+        `answers` are the sentences for each answer's id. Returns the id of the one heard, or None if
+        what was heard matched none, or nothing was. Raises HomeAssistantError as call() does."""
+        data = {"entity_id": satellite, "question": question, "preannounce": False,
+                "answers": [{"id": key, "sentences": sentences} for key, sentences in answers.items()]}
+        try:
+            async with self.session.post(f"{self.base}/api/services/assist_satellite/ask_question?return_response",
+                                         json=data) as response:
+                if response.status >= 400:
+                    detail = (await response.text())[:200].strip()
+                    raise HomeAssistantError("assist_satellite.ask_question failed with HTTP "
+                                             f"{response.status}" + (f": {detail}" if detail else ""))
+                body: object = await response.json()
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise HomeAssistantError(f"cannot call assist_satellite.ask_question: {type(err).__name__}: {err}") from None
+        reply = cast(Json, body).get("service_response") if isinstance(body, dict) else None
+        if isinstance(reply, dict) and satellite in reply:
+            reply = cast(Json, reply)[satellite]  # as an entity service answers
+        heard = cast(Json, reply).get("id") if isinstance(reply, dict) else None
+        return heard if isinstance(heard, str) and heard in answers else None
+
     async def state(self, entity_id: str) -> str | None:
         """An entity's state, or None if it doesn't exist."""
         try:

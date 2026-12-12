@@ -3,7 +3,7 @@ set, and holds the parts that act on what it hears: the satellites, the dropdown
 switch and conversation mode, and the speaker and answers that say things."""
 
 import argparse, asyncio, logging, os, time
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from typing import Any
 
 from dispatcher.announce.answers import Answers
@@ -18,6 +18,16 @@ from dispatcher.house.talk import CLIP_PATH, Talk
 from dispatcher.jobs.store import Jobs
 
 log = logging.getLogger("dispatcher")
+
+# What counts as yes or no to a question that confirms an action, as Home Assistant's sentence matcher
+# reads them. Anything else, or nothing, is no
+ANSWERS = {
+    "yes": ["yes", "yes please", "yeah", "yep", "do it", "go ahead", "confirm", "confirmed", "sure", "okay",
+            "yes do it"],
+    "no": ["no", "no thanks", "nope", "don't", "don't do it", "cancel", "stop", "leave it", "never mind"]
+}
+# Said when the question couldn't be asked at all, so nothing was done
+UNASKED = "Sorry, I couldn't ask for a yes, so I've left it."
 
 
 class House:
@@ -102,6 +112,35 @@ class House:
                       extra={"event": "conversation_failed", "satellite": satellite, "reason": str(err)})
             return
         log.info("asked on %s and listened", satellite, extra={"event": "conversation", "satellite": satellite})
+
+    def confirm(self, question: str, then: Callable[[bool | None], Awaitable[str]]) -> bool:
+        """Have the satellite last spoken to ask `question` and listen for yes or no, once it's finished
+        what it's saying, then say what `then(answer)` returns there: answer is True for yes, False for
+        no, and None for anything else or nothing. The answer is heard by Home Assistant and comes back
+        here, so the language model can't give it. Returns False if there's no satellite to ask on."""
+        satellite = self.satellites.last()
+        if self.home is None or not self.connected or not satellite:
+            return False
+        self.spawn(self.confirm_on(satellite, question, then), "confirm")
+        return True
+
+    async def confirm_on(self, satellite: str, question: str, then: Callable[[bool | None], Awaitable[str]]) -> None:
+        assert self.home is not None
+        await self.satellites.until_quiet()
+        try:
+            heard = await self.home.ask(satellite, question, ANSWERS)
+        except HomeAssistantError as err:
+            log.error("couldn't ask on %s: %s", satellite, err,
+                      extra={"event": "confirm_failed", "satellite": satellite, "reason": str(err)})
+            message = UNASKED
+        else:
+            message = await then({"yes": True, "no": False}.get(heard or ""))
+        try:
+            await self.home.call("assist_satellite", "announce", {"entity_id": satellite, "message": message,
+                                                                  "preannounce": False})
+        except HomeAssistantError as err:
+            log.error("couldn't say the outcome on %s: %s", satellite, err,
+                      extra={"event": "announce_failed", "satellite": satellite, "reason": str(err)})
 
     async def keep_watching(self) -> None:
         """Follow Home Assistant for as long as the service runs. Reconnects after 5 s, backing off to a

@@ -7,7 +7,8 @@ from types import SimpleNamespace as NS
 
 from dispatcher.jobs.kinds import Kind
 from support import announcements, answer, boom, projects, run_dispatcher, say, slow_kind, two_projects, until
-from dispatcher.voice.replies import ACKNOWLEDGEMENTS, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE, TOOL_NOTE
+from dispatcher.house.house import ANSWERS
+from dispatcher.voice.replies import ACKNOWLEDGEMENTS, CONFIRM_NOTE, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE, TOOL_NOTE
 
 
 def test_voice_note_for_the_language_model(tmp_path):
@@ -390,3 +391,41 @@ def test_the_local_model_s_tools(tmp_path):
                       "note": TOOL_FAILED_NOTE}
     assert listed["speech"].startswith("Projects: homelab.")
     assert nameless == {"speech": "Which tool?"}
+
+
+def test_a_destructive_tool_waits_for_a_spoken_yes(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.study")
+        d.jobs.kinds["slow"] = Kind(slow_kind)
+        job_id, _ = d.jobs.add("slow", "x")
+        await until(lambda: d.jobs.get(job_id)["status"] == "running")
+
+        async def ask(heard):
+            fake.answer = heard
+            await fake.change("assist_satellite.study", "responding")  # saying "Hold on."
+            reply = await answer(d, action="tool", tool="cancel_job", input={"job": job_id})
+            await asyncio.sleep(0.1)
+            early = [c for c in fake.calls if c[1] == "ask_question"]
+            await fake.change("assist_satellite.study", "idle")
+            await until(lambda: any(c[1] == "announce" for c in fake.calls))
+            calls = list(fake.calls)
+            fake.calls.clear()
+            return reply, early, calls
+
+        no = await ask("no")
+        status = d.jobs.get(job_id)["status"]
+        yes = await ask("yes")
+        return no, status, yes, d.jobs.get(job_id)["status"]
+
+    (reply, early, calls), status, (_, _, yes_calls), cancelled = run_dispatcher(tmp_path, body)
+    assert reply == {"speech": "Hold on.", "note": CONFIRM_NOTE}
+    assert early == []  # it waits until the satellite has said "Hold on."
+    asked = next(c[2] for c in calls if c[1] == "ask_question")
+    assert asked["entity_id"] == "assist_satellite.study" and asked["question"] == 'Cancel job 1, the slow question "x"?'
+    assert {"id": "yes", "sentences": ANSWERS["yes"]} in asked["answers"]
+    assert next(c[2]["message"] for c in calls if c[1] == "announce") == "Okay, I've left it."
+    assert status == "running"
+    assert next(c[2]["message"] for c in yes_calls if c[1] == "announce") == "Okay, I've cancelled job 1, the slow question."
+    assert cancelled == "cancelled"

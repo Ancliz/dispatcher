@@ -93,7 +93,7 @@ class Context:
         """A tool for the local language model, which calls it through a Home Assistant script that sends
         {"action": "tool", "tool": tool.name, "input": {...}} to /voice (see tools.toolbox). Nothing it
         takes or returns leaves the house. Raise ToolError with a message for the model when a call
-        can't be done."""
+        can't be done. Give anything destructive a `confirm` function, so it waits for a spoken yes."""
         if tool.name in self.taken_tools or tool.name in self.tools:
             raise PluginError(f"there's already a tool called {tool.name!r}")
         if not TOOL_NAME.fullmatch(tool.name):

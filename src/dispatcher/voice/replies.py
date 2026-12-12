@@ -39,3 +39,7 @@ def spoken_list(items: list[str], last: str = "and") -> str:
 TOOL_NOTE = ("That is for you to answer from, not to read out. Answer what the user asked from it, briefly and "
              "in plain speech, without lists or markdown.")
 TOOL_FAILED_NOTE = "Tell the user briefly that it didn't work, and why."
+# Sent instead when the tool is destructive: the satellite asks for a yes once the model has spoken
+CONFIRM_NOTE = ("Nothing has been done yet. The satellite will ask the user to confirm it once you've spoken, and it's "
+                "done only if they say yes to that question, which you won't hear. Say only the speech above, then "
+                "stop: no other tools, and never say it was done.")

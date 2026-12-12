@@ -18,7 +18,7 @@ from dispatcher.notes import NotesError
 from dispatcher.notes.inference import Inference
 from dispatcher.privacy import PrivacyGatewayError, same
 from dispatcher.tools.toolbox import Toolbox
-from dispatcher.voice.replies import (ACKNOWLEDGEMENTS, HOLD_ON, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE,
+from dispatcher.voice.replies import (ACKNOWLEDGEMENTS, CONFIRM_NOTE, HOLD_ON, LOCAL_NOTE, LOCAL_ONLY, QUICK_NOTE, THINK_NOTE, TOOL_FAILED_NOTE,
                                       TOOL_NOTE, spoken_list)
 
 # How long a question waits for you to say which project it's about, in seconds
@@ -267,5 +267,7 @@ class Voice:
         name = body.get("tool")
         if not isinstance(name, str) or not name.strip():
             return "Which tool?"
-        result, failed = await self.toolbox.use(name.strip(), body.get("input"))
-        return (f"That didn't work: {result}.", TOOL_FAILED_NOTE) if failed else (result, TOOL_NOTE)
+        said = await self.toolbox.use(name.strip(), body.get("input"))
+        if said.asking:
+            return HOLD_ON, CONFIRM_NOTE
+        return (f"That didn't work: {said.text}.", TOOL_FAILED_NOTE) if said.failed else (said.text, TOOL_NOTE)
