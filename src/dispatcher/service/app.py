@@ -16,6 +16,7 @@ from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.kinds import Asker, redacting
 from dispatcher.service.learning import Learner
 from dispatcher.service.projects import Projects
+from dispatcher.tools.monitoring import Monitoring
 from dispatcher.tools.toolbox import Toolbox
 from dispatcher.voice.commands import Voice
 
@@ -64,8 +65,9 @@ class Dispatcher:
         self.jobs.kinds.update({"echo": echo(args.echo_seconds), "redact": redacting(self.ready_gateway),
                                 **{route.name: asker.kind(route) for route in routes}})
         self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
+        self.monitoring = Monitoring(args.prometheus_url, args.loki_url)
         self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway,
-                               self.house)
+                               self.house, self.monitoring.tools())
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox)
         self.plugins = Plugins()
@@ -122,3 +124,4 @@ class Dispatcher:
         await self.plugins.stop()
         await self.house.stop()
         await self.claude.close()
+        await self.monitoring.close()

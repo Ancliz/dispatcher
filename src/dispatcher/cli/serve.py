@@ -63,6 +63,10 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
                    default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
                    help="don't let a declined 'think' request be answered by another model")
+    p.add_argument("--prometheus-url", default=env("DISPATCH_PROMETHEUS_URL", ""),
+                   help="Prometheus, for the local model's monitoring tools; empty for none")
+    p.add_argument("--loki-url", default=env("DISPATCH_LOKI_URL", ""),
+                   help="Loki, for the local model's log tools; empty for none")
     p.add_argument("--plugins", type=names, default=names(env("DISPATCH_PLUGINS", "")),
                    help="Python modules to load as plugins, comma-separated (see docs/plugins.md)")
     p.set_defaults(run=run, ha_url=d.ha_url, ha_token=d.ha_token)

@@ -67,10 +67,11 @@ def short(text: str | None, chars: int = JOB_TEXT) -> str:
 class Toolbox:
     """`routes` say which model each kind of job asks, for telling jobs apart ("the Opus one").
     `gateway` gives the redaction gateway, or raises PrivacyGatewayError when it can't run, and
-    `confirmer` asks for a spoken yes before a destructive call runs."""
+    `confirmer` asks for a spoken yes before a destructive call runs. `more` are other built-in tools,
+    such as the monitoring ones."""
 
     def __init__(self, jobs: Jobs, notes: Notes, index: Index, selects: Selects, routes: Sequence[Route],
-                 gateway: Callable[[], PrivacyGateway], confirmer: Confirmer):
+                 gateway: Callable[[], PrivacyGateway], confirmer: Confirmer, more: Sequence[Tool] = ()):
         self.jobs = jobs
         self.notes = notes
         self.index = index
@@ -79,7 +80,7 @@ class Toolbox:
         self.gateway = gateway
         self.confirmer = confirmer
         self.extra: dict[str, Tool] = {}  # plugins' tools, by name
-        self.core = {tool.name: tool for tool in self.tools()}
+        self.core = {tool.name: tool for tool in [*self.tools(), *more]}
 
     def names(self) -> frozenset[str]:
         """Every tool's name, for plugins to avoid."""

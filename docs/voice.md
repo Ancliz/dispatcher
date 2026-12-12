@@ -25,7 +25,12 @@ Home Assistant only passes each command on and speaks the answer.
    Expose tab, and see [Without saying "ask Claude"](#without-saying-ask-claude). Expose
    `script.claude_pick_project` too, so a bare project name answers "which project is that about?",
    `script.claude_create_project`, so it can make a project when you ask in your own words, and the
-   scripts in [The local model's tools](#the-local-models-tools).
+   scripts in [The local model's tools](#the-local-models-tools). A script that isn't exposed isn't
+   offered to the model at all, so its questions go to Claude instead.
+6. Optionally, group the scripts: `.venv/bin/python tools/script_groups.py --apply` puts them in the
+   categories (Scripts page) and labels (Entities page) Assistant, Notes and jobs, and Monitoring,
+   which YAML can't set. It reads `HA_URL` and `HA_TOKEN` from `.env`; without `--apply` it only
+   reports.
 
 | Say | Does |
 | --- | --- |
@@ -65,9 +70,10 @@ the conversation agent's instructions (Settings → Voice assistants → the age
 You work with Claude, a more capable assistant outside the house.
 You handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
 The notes and jobs are the household's shared memory, which you read yourself with the scripts for them: what projects there are, how one stands or what's next in it, what was decided in one, what's being worked on, cancelling a job, and where answers go. Answer from what they return, briefly.
+You also check the house's computers and network yourself: whether anything is down, what restarted and when, how a machine or the NAS is doing, the network, Wi-Fi and internet, and errors in the logs, with script__whats_down, script__recent_restarts, script__host_status, script__network_status, script__log_errors and script__search_logs. To find why something restarted, call script__recent_restarts, then script__search_logs for that machine or service up to that time. Answer from what they return, briefly.
 Everything else goes to Claude: call script__ask_claude with exactly what the user said, then say only what it returns, never an answer of your own as well. That includes every question about the world, the weather and forecasts (the house has none), facts, advice, recommendations, jokes, stories, poems, plans, anything technical, work on a project, and follow-ups to what Claude answered. Do this even when you think you know the answer. The general knowledge questions mentioned further down go to Claude too.
 If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
-For example, all of these go to Claude: "why does my container keep restarting", "should I water the garden today", "help me plan the next step of the network project", "which one would you use", "tell me a joke". But "what's the network project up to" is script__read_project, "remind me what we decided about the shed" is script__search_decisions, and "cancel the Opus one" is script__list_jobs, then script__cancel_job.
+For example, all of these go to Claude: "how do I stop a container restarting forever", "should I water the garden today", "help me plan the next step of the network project", "which one would you use", "tell me a joke". But "what's the network project up to" is script__read_project, "remind me what we decided about the shed" is script__search_decisions, "cancel the Opus one" is script__list_jobs, then script__cancel_job, and "why did iris restart" is script__recent_restarts, then script__search_logs.
 Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said. Never call it after script__ask_claude: Claude's new answer is spoken by itself when it's ready.
 To create, make or start a project (a folder in the shared memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
 Every reply is read aloud by text-to-speech, so write only plain spoken sentences: no markdown, bold, headings, bullet or numbered lists, tables, emoji, links or code. Write symbols, units and abbreviations the way they're said ("twenty degrees", "per cent", "kilometres an hour", "for example"), and turn what would be a list into a sentence.
@@ -140,6 +146,28 @@ the notes' placeholders, such as `<HOST-1>`, are turned back into the real names
 mentioning architecture shows its request. Calls work while local only is on. A call has 9 seconds,
 under the REST command's 10, and what it returns is cut at 8,000 characters (a project's `state.md`
 at 6,000). Each call is logged as `tool_called`, without what it was given or returned.
+
+### Monitoring
+
+Six more tools read the house's Prometheus and Loki, so "is anything down?" and "why did iris
+restart?" are answered locally from real metrics and logs. They're there when
+`DISPATCH_PROMETHEUS_URL` and `DISPATCH_LOKI_URL` are set (either alone gives its own), and they
+only read, so none asks for a yes. The model never writes PromQL or LogQL: each tool asks fixed
+questions and the model only fills in a machine, a service, some words or a number of hours.
+
+| Script and tool | Does |
+| --- | --- |
+| `whats_down` | Services not answering, machines (as Alloy reports them) and containers that stopped in the last day, filesystems over 90% full, and the NAS's disk health, disk state and storage pools |
+| `recent_restarts` | Machines that booted and containers that started in the last 24 hours, or `hours` |
+| `host_status` | One machine: services answering, uptime, load, memory, disks, the hottest sensor and its containers; `nas` gives the NAS's CPU, pools and disks |
+| `network_status` | The router (the `router` job's host): uptime, internet traffic now and in the last day, Wi-Fi devices, DHCP leases, DNS lookups in the last hour |
+| `log_errors` | Error lines by machine and service in the last hour, or `hours`, with the latest five |
+| `search_logs` | Up to 25 lines, newest first, by `host`, `service` (the exact name, else names that start with it, else ones that have it: "llama" is llama-server), `contains`, `errors_only`, and `hours` back from now or from `until` ("14:05") |
+
+Machines are the `host` label Alloy sets; the NAS reports over SNMP as the `nas` job, with disk ids
+decoded to "Disk 1" and so on. Lines are cut at 200 characters, with their own timestamp taken off
+and JSON lines cut down to level and message. Each query has 4 seconds, and `whats_down`'s run
+together. iris's cAdvisor doesn't label its containers, so `host_status` can't list them there.
 
 ### A spoken yes for anything destructive
 

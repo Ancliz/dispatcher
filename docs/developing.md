@@ -22,7 +22,7 @@
 | `announce/` | Where answers go (`targets.yaml`), and saying them there |
 | `house/` | Following Home Assistant: the satellites, the dropdowns, local only and conversation mode |
 | `voice/` | The voice commands, and their fixed replies |
-| `tools/` | The local model's tools: running a call, and the core's tools (Claude's notes projects, its jobs, where its answers go) |
+| `tools/` | The local model's tools: running a call and asking for a spoken yes, the core's tools (the notes projects, the jobs, where answers go), and monitoring over Prometheus and Loki |
 | `plugins/` | Loading the plugins named in `DISPATCH_PLUGINS`, and what each is given |
 
 Each package's `__init__.py` says what's in its files.

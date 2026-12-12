@@ -337,6 +337,175 @@ script:
       - stop: Done
         response_variable: result
 
+  # Monitoring, for the local language model: expose these to Assist too. They only read the house's
+  # Prometheus and Loki, so none asks for a yes. Set DISPATCH_PROMETHEUS_URL and DISPATCH_LOKI_URL
+  whats_down:
+    alias: What's down
+    description: >-
+      Checks whether anything in the house's computers and network is down or wrong: services not
+      answering, machines or containers that stopped, nearly full disks, and the NAS's disks. Call it
+      when the user asks if anything is down, broken or wrong.
+    icon: mdi:alert-circle-outline
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: whats_down
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  recent_restarts:
+    alias: Recent restarts
+    description: >-
+      Lists the machines that booted and the containers that started recently, with when. Call it when
+      the user asks what restarted, or when something restarted, before looking at its logs.
+    icon: mdi:restart
+    mode: parallel
+    fields:
+      hours:
+        description: How many hours back to look, 1 to 72. Leave it out for the last day.
+        selector:
+          number:
+            mode: box
+            min: 1
+            max: 72
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: recent_restarts
+            input: >-
+              {{ {'hours': hours | default(24) | int} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  host_status:
+    alias: Machine status
+    description: >-
+      Says how one machine is doing: what it runs, how long it's been up, load, memory, disks and
+      temperatures. Call it when the user asks about one machine, or the NAS.
+    icon: mdi:server
+    mode: parallel
+    fields:
+      host:
+        description: The machine's name, such as iris, or nas for the NAS.
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: host_status
+            input: >-
+              {{ {'host': host} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  network_status:
+    alias: Network status
+    description: >-
+      Says how the home network is doing: the router, internet traffic now and in the last day, Wi-Fi
+      devices, DHCP leases and DNS. Call it when the user asks about the network, Wi-Fi or internet.
+    icon: mdi:lan
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: network_status
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  log_errors:
+    alias: Errors in the logs
+    description: >-
+      Counts the error lines in the logs by machine and service, with the latest few. Call it when the
+      user asks about errors, or what's going wrong, on the machines.
+    icon: mdi:text-box-remove-outline
+    mode: parallel
+    fields:
+      host:
+        description: The machine's name, such as iris, or nas for the NAS. Leave it out for every machine.
+        selector:
+          text:
+      hours:
+        description: How many hours back to look, 1 to 72. Leave it out for the last hour.
+        selector:
+          number:
+            mode: box
+            min: 1
+            max: 72
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: log_errors
+            input: >-
+              {{ {'host': host | default(''), 'hours': hours | default(1) | int} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  search_logs:
+    alias: Search the logs
+    description: >-
+      Reads log lines, newest first, from a machine or service, optionally only those with some words or
+      only errors, looking back from now or from a time. Call it to find out why something happened,
+      such as why a machine or container restarted, using the time recent_restarts gave.
+    icon: mdi:text-search
+    mode: parallel
+    fields:
+      host:
+        description: The machine's name, such as iris, or nas for the NAS. Leave it out for every machine.
+        selector:
+          text:
+      service:
+        description: A container, unit or program, such as llama-server or dnsmasq. Leave it out for all.
+        selector:
+          text:
+      contains:
+        description: Words the lines must have. Leave it out for any.
+        selector:
+          text:
+      errors_only:
+        description: True for only error lines.
+        selector:
+          boolean:
+      hours:
+        description: How many hours back to look, 1 to 72. Leave it out for the last hour.
+        selector:
+          number:
+            mode: box
+            min: 1
+            max: 72
+      until:
+        description: Look back from this time, as 14:05 or 2026-12-13 14:05. Leave it out for now.
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: search_logs
+            input: >-
+              {{ {'host': host | default(''), 'service': service | default(''), 'contains': contains | default(''),
+                  'errors_only': errors_only | default(false) | bool, 'hours': hours | default(1) | int,
+                  'until': until | default('')} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
 intent_script:
   ClaudeTalk:
     action:
