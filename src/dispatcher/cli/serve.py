@@ -14,6 +14,11 @@ log = logging.getLogger("dispatcher")
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
+def names(text: str) -> list[str]:
+    """A comma-separated list, without blanks."""
+    return [name.strip() for name in text.split(",") if name.strip()]
+
+
 def parser(d: Defaults) -> argparse.ArgumentParser:
     env = os.environ.get
     p = argparse.ArgumentParser(prog="dispatcher", description="Hands heavy questions from the house assistant to Claude, and brings "
@@ -58,6 +63,8 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
     p.add_argument("--no-fallbacks", dest="fallbacks", action="store_false",
                    default=env("DISPATCH_THINK_FALLBACKS", "on") not in ("", "0", "false", "no", "off"),
                    help="don't let a declined 'think' request be answered by another model")
+    p.add_argument("--plugins", type=names, default=names(env("DISPATCH_PLUGINS", "")),
+                   help="Python modules to load as plugins, comma-separated (see docs/plugins.md)")
     p.set_defaults(run=run, ha_url=d.ha_url, ha_token=d.ha_token)
     return p
 

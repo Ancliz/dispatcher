@@ -13,5 +13,6 @@
     announce/       saying things where you are
     house/          following Home Assistant: the satellites, switches and dropdowns
     voice/          the voice commands
+    plugins/        optional parts, loaded from modules named in DISPATCH_PLUGINS
     logsetup.py     logging, shared unchanged with the other services
 """

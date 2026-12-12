@@ -9,6 +9,8 @@ from dispatcher.jobs.kinds import echo
 from dispatcher.jobs.store import Jobs, now_iso
 from dispatcher.notes.index import Index
 from dispatcher.notes.repo import Notes
+from dispatcher.plugins.context import Context
+from dispatcher.plugins.loader import Plugins
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.kinds import Asker, redacting
@@ -62,8 +64,18 @@ class Dispatcher:
                                 **{route.name: asker.kind(route) for route in routes}})
         self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create)
+        self.plugins = Plugins()
+        self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions)
         self.learner = Learner(args.ha_url, args.ha_token, os.path.join(self.private, "learned.json"), args.learn_hours)
         self.learning: asyncio.Task[None] | None = None
+
+    def context(self, name: str) -> Context:
+        """What the plugin `name` is given, with its own folder in data/plugins."""
+        data = os.path.join(self.args.data, "plugins", name)
+        os.makedirs(data, exist_ok=True)
+        return Context(name, self.args, data, logging.getLogger(f"dispatcher.plugins.{name}"), self.jobs, self.notes,
+                       self.index, self.house.speaker, self.house.answers, self.projects, self.ready_gateway,
+                       frozenset(self.jobs.kinds), frozenset(self.voice.actions))
 
     def ready_gateway(self) -> PrivacyGateway:
         """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing
@@ -84,8 +96,10 @@ class Dispatcher:
         return self.gateway
 
     async def start(self) -> None:
-        """Start the workers, and follow Home Assistant and learn its names, if HA_URL and HA_TOKEN are set."""
+        """Start the workers and the plugins, and follow Home Assistant and learn its names, if HA_URL and
+        HA_TOKEN are set."""
         self.jobs.start()
+        await self.plugins.start()
         if not (self.args.ha_url and self.args.ha_token):
             log.info("not learning names from Home Assistant or announcing: HA_URL and HA_TOKEN aren't both set")
             return
@@ -101,5 +115,6 @@ class Dispatcher:
             await asyncio.gather(self.learning, return_exceptions=True)
         await self.house.stop_watching()
         await self.jobs.stop()
+        await self.plugins.stop()
         await self.house.stop()
         await self.claude.close()

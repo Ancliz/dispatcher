@@ -64,7 +64,8 @@ class Api:
         app.router.add_get(CLIP_PATH, self.listening)
 
     async def health(self, request: web.Request) -> web.Response:
-        return web.json_response({"status": "ok", "version": VERSION, "started": self.dispatcher.started})
+        return web.json_response({"status": "ok", "version": VERSION, "started": self.dispatcher.started,
+                                  "plugins": list(self.dispatcher.plugins.loaded)})
 
     async def metrics(self, request: web.Request) -> web.Response:
         return web.Response(text=render(self.dispatcher), content_type="text/plain", charset="utf-8")

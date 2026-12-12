@@ -97,6 +97,11 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `requeued` | warning | `count`, jobs that were running when the service stopped |
 | `interrupted` | warning | `count`, jobs still running at shutdown |
 | `finish_hook_failed` | error | `job`; the traceback: a finished job couldn't be passed on to be announced |
+| `plugin_loaded` | info | `plugin`, `kinds` and `actions`, the job kinds and voice actions it added |
+| `plugin_failed` | error | `plugin`, `reason`: it didn't import or set up, so it's left out and the service runs without it |
+| `plugin_start_failed` | error | `plugin`, `reason`; its kinds and actions stay, but whatever it runs itself didn't start |
+| `plugin_stop_failed` | error | `plugin`, `reason` |
+| `plugin_action_failed` | error | `plugin`, `action`, `reason`; the voice assistant said sorry instead. What was asked isn't logged |
 
 For example: `{container="dispatcher"} | json | event="done"`. Request and result text is never
 logged.

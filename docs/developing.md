@@ -22,6 +22,7 @@
 | `announce/` | Where answers go (`targets.yaml`), and saying them there |
 | `house/` | Following Home Assistant: the satellites, the dropdowns, local only and conversation mode |
 | `voice/` | The voice commands, and their fixed replies |
+| `plugins/` | Loading the plugins named in `DISPATCH_PLUGINS`, and what each is given |
 
 Each package's `__init__.py` says what's in its files.
 

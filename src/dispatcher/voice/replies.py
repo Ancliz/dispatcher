@@ -20,6 +20,9 @@ HOLD_ON = "Hold on."
 LOCAL_ONLY = "Local only is on, so Claude wasn't asked."
 LOCAL_NOTE = "Nothing was sent to Claude, because it is switched off. Answer the question yourself instead of saying this."
 
+# Said when a plugin's voice action fails
+PLUGIN_FAILED = "Sorry, that didn't work."
+
 # Sent to the local language model with the reply to a queued question, never spoken. Without them it
 # often fetched Claude's answer or asked again straight after, then answered itself over Claude.
 QUICK_NOTE = ("Claude has the question and will say its answer aloud by itself in a moment. "

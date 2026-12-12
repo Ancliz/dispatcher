@@ -32,4 +32,5 @@ Then set up Home Assistant's side, to ask by voice: see [Asking by voice](docs/v
 | [Notes](docs/notes.md) | The notes repo: projects, briefs, proposed decisions and conversation logs |
 | [Redaction](docs/redaction.md) | What the gateway replaces and holds, and the names learned from Home Assistant |
 | [Logs and metrics](docs/logs-and-metrics.md) | The metrics, every logged event, and what was left out on purpose |
+| [Plugins](docs/plugins.md) | Adding job kinds and voice actions from a module of your own, and what a plugin is given |
 | [Developing](docs/developing.md) | The code's layout, setting up the environment, the tests and type checks |

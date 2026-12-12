@@ -130,11 +130,12 @@ def args(tmp_path, url):
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
         conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3,
-        local_entity="input_boolean.claude_local_only")
+        local_entity="input_boolean.claude_local_only", plugins=[])
 
 
-def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
-    """Start a dispatcher against a fake Home Assistant, run `body(dispatcher, fake)`, and stop."""
+def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=()):
+    """Start a dispatcher against a fake Home Assistant, with the plugins named, run `body(dispatcher, fake)`,
+    and stop."""
     (tmp_path / "private").mkdir()
     (tmp_path / "private" / "terms.yaml").write_text("identifiers: {}\n")
     if targets is not None:
@@ -143,7 +144,7 @@ def run_dispatcher(tmp_path, body, states=None, targets=TARGETS):
     async def main():
         selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "Automatic"}
         fake = FakeHA(states={**selects, **(states or {})})
-        d = Dispatcher(args(tmp_path, await fake.start()))
+        d = Dispatcher(argparse.Namespace(**{**vars(args(tmp_path, await fake.start())), "plugins": list(plugins)}))
         await d.start()
         try:
             return await body(d, fake)
