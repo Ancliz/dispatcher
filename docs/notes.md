@@ -5,6 +5,7 @@ A separate git repo, `memory/` beside this project by default, holds what Claude
     <project>/state.md                       where the project stands now
     <project>/decisions/NNNN-slug.md         one decision each, with YAML frontmatter
     <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day
+    <project>/sessions/YYYY-MM-DD-HHMM-slug.md   a working session with Claude Code, summed up when it closed
     conversations/YYYY-MM-DD.md              the same for questions in no project
 
 A project is a top-level folder with a `state.md` or a `decisions` folder, so other folders, such as
@@ -93,3 +94,23 @@ away in an Obsidian callout. Like the rest of the notes it's redacted, so it sho
 doesn't warn about architecture terms there, since each was approved when it was sent. Only
 questions that reach Claude are logged: the local language model's own replies never pass through
 the dispatcher. `DISPATCH_CONVERSATIONS=0` turns the logs off.
+
+## Session notes
+
+The claude_code plugin (in the claude-runner repo) writes these when a session with Claude Code
+closes: the session sums itself up in one more turn, and the plugin writes, fully redacted and
+uncommitted for review:
+
+- `<project>/sessions/YYYY-MM-DD-HHMM-slug.md`: the goal, what was found, the decisions it proposed
+  (linked), open threads, the next step and a link to the day's conversation log. Its frontmatter has
+  the project, the date, when it opened and closed, the conversation (thread) and Claude Code's
+  session id.
+- Proposed decisions, as an answer's `MEMORY:` block makes them.
+- A revised `state.md`, replacing the old one, so `git diff` shows what the session changed. Over
+  `DISPATCH_STATE_BUDGET` logs a warning, as for briefs.
+
+The next session in the project starts from a brief, not from an old transcript: `state.md`, the
+latest session note's open threads and next step, and the decisions that match its first request,
+with the real names put back, since Claude Code works with them. That keeps each session's context
+short and current: what's settled lives in the notes, and the conversation logs are the record for
+reading, never given back to Claude. The commit hook checks session notes like any other note.

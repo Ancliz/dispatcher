@@ -1,8 +1,9 @@
-"""Notes: the notes repo's projects and what's in them, and the two things the dispatcher writes
-there besides conversation logs: new projects, and decisions proposed by answers."""
+"""Notes: the notes repo's projects and what's in them, and what the dispatcher and its plugins write
+there besides conversation logs: new projects, decisions proposed by answers, and session notes and
+revised states from working sessions."""
 
 import logging, os, re
-from datetime import date
+from datetime import date, datetime
 
 import yaml
 
@@ -17,6 +18,9 @@ PROJECT_NAME = re.compile(r"[a-z0-9]+(?:[-_][a-z0-9]+)*")
 # The folder the day's conversations are written to, one file a day: in the project's folder, or at
 # the top for questions in no project
 CONVERSATIONS = "conversations"
+# The folder a project's session notes are written to, one file a session
+SESSIONS = "sessions"
+SESSION_NAME = re.compile(r"\d{4}-\d\d-\d\d-\d{4}(?:-[a-z0-9-]+)?\.md")
 
 
 def project_folder(name: str) -> str | None:
@@ -24,6 +28,11 @@ def project_folder(name: str) -> str | None:
     has no letters or digits."""
     folder = "-".join(re.findall(r"[a-z0-9]+", name.lower()))
     return folder if PROJECT_NAME.fullmatch(folder) else None
+
+
+def slug(heading: str) -> str:
+    """A file name's words from a heading: lower case, joined with "-", at most 60 characters."""
+    return "-".join(w for w in (re.sub(r"[^a-z0-9]", "", w.lower()) for w in WORD.findall(heading)) if w)[:60].strip("-")
 
 
 def title(folder: str) -> str:
@@ -153,9 +162,8 @@ class Notes:
         folder = os.path.join(self.root, project, "decisions")
         existing = self.decision_files(project)
         replaced = next((n for n in existing if supersedes and n.startswith(f"{supersedes}-")), None)
-        slug = "-".join(w for w in (re.sub(r"[^a-z0-9]", "", w.lower()) for w in WORD.findall(heading)) if w)[:60].strip("-")
         number = max((int(n[:4]) for n in existing if DECISION_NAME.fullmatch(n)), default=0) + 1
-        name = f"{number:04d}-{slug or 'decision'}.md"
+        name = f"{number:04d}-{slug(heading) or 'decision'}.md"
         front = {"project": project, "date": today, "status": "proposed", "proposed_by": source}
         if replaced:
             front["supersedes"] = replaced
@@ -174,3 +182,56 @@ class Notes:
         log.info("proposed %s/decisions/%s for review", project, name,
                  extra={"event": "memory_proposed", "project": project, "decision": name, "supersedes": replaced})
         return name
+
+    def write_session(self, project: str, when: datetime, heading: str, text: str) -> str:
+        """Write a session's note as <project>/sessions/YYYY-MM-DD-HHMM-slug.md, and return its file
+        name. `text` is the whole note, and must be redacted. Raises NotesError."""
+        self.check_project(project)
+        folder = os.path.join(self.root, project, SESSIONS)
+        base = f"{when:%Y-%m-%d-%H%M}-{slug(heading) or 'session'}"
+        try:
+            os.makedirs(folder, exist_ok=True)
+            for n in range(1, 100):
+                name = f"{base}.md" if n == 1 else f"{base}-{n}.md"
+                try:
+                    with open(os.path.join(folder, name), "x", encoding="utf-8") as f:
+                        f.write(text)
+                    break
+                except FileExistsError:
+                    continue
+            else:
+                raise NotesError(f"there are too many sessions called {base}")
+        except OSError as err:
+            raise NotesError(f"cannot write {project}/{SESSIONS}/{base}: {err.strerror}") from None
+        log.info("wrote %s/%s/%s", project, SESSIONS, name,
+                 extra={"event": "session_noted", "project": project, "file": name})
+        return name
+
+    def latest_session(self, project: str) -> tuple[str, str] | None:
+        """The newest session note's file name and text, or None. Raises NotesError."""
+        self.check_project(project)
+        folder = os.path.join(self.root, project, SESSIONS)
+        try:
+            names = sorted(n for n in os.listdir(folder) if SESSION_NAME.fullmatch(n))
+        except FileNotFoundError:
+            return None
+        except OSError as err:
+            raise NotesError(f"cannot read {project}/{SESSIONS}: {err.strerror}") from None
+        if not names:
+            return None
+        try:
+            with open(os.path.join(folder, names[-1]), encoding="utf-8") as f:
+                return names[-1], f.read()
+        except (OSError, UnicodeDecodeError) as err:
+            raise NotesError(f"cannot read {project}/{SESSIONS}/{names[-1]}: {err}") from None
+
+    def write_state(self, project: str, text: str) -> None:
+        """Replace the project's state.md, which must be redacted, for review in git. Raises NotesError."""
+        self.check_project(project)
+        try:
+            with open(os.path.join(self.root, project, "state.md"), "w", encoding="utf-8") as f:
+                f.write(text.strip())
+        except OSError as err:
+            raise NotesError(f"cannot write {project}/state.md: {err.strerror}") from None
+        log.info("revised %s/state.md for review", project,
+                 extra={"event": "state_revised", "project": project, "chars": len(text.strip())})

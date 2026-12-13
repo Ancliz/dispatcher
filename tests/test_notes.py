@@ -363,3 +363,27 @@ def test_a_project_is_made_from_its_name_as_said(store, tmp_path):
     assert (tmp_path / "notes" / "homelab" / "state.md").read_text() == "Backups go to <HOST-1> nightly.\n"  # left alone
     with pytest.raises(NotesError, match="letters or digits"):
         store.create_project("?!")
+
+# Session notes and revised states, written for working sessions
+
+
+def test_session_notes_are_written_one_a_session_and_the_latest_is_found(store):
+    when = datetime(2026, 12, 14, 9, 5)
+    assert store.latest_session("homelab") is None
+    first = store.write_session("homelab", when, "Why <HOST-1> is slow!", "# Why <HOST-1> is slow\n\nIts disk.")
+    second = store.write_session("homelab", when, "Why <HOST-1> is slow!", "# Again\n\nStill its disk.")
+    later = store.write_session("homelab", datetime(2026, 12, 14, 11, 0), "Fans", "# Fans\n\nQuiet now.")
+    assert first == "2026-12-14-0905-why-host-1-is-slow.md" and second == "2026-12-14-0905-why-host-1-is-slow-2.md"
+    assert store.latest_session("homelab") == (later, "# Fans\n\nQuiet now.")
+    # A session folder isn't a project, and the project's decisions are unchanged
+    assert "sessions" not in store.projects()
+
+
+def test_session_notes_need_a_project(store):
+    with pytest.raises(NotesError):
+        store.write_session("nowhere", datetime(2026, 12, 14), "x", "y")
+
+
+def test_a_revised_state_replaces_the_old(store):
+    store.write_state("garden", "# Garden\n\nBeds are mulched.\n\n")
+    assert store.state("garden") == "# Garden\n\nBeds are mulched."

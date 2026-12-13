@@ -21,6 +21,7 @@ What Claude should know about each project. Only redacted text goes here: placeh
     <project>/state.md                       where the project stands now
     <project>/decisions/NNNN-slug.md         one decision each
     <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day, written by the dispatcher
+    <project>/sessions/YYYY-MM-DD-HHMM-slug.md   a working session with Claude Code, summed up when it closed
     conversations/YYYY-MM-DD.md              the same for questions in no project
 
 A project is any top-level folder with a state.md or a decisions folder.
