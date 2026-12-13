@@ -107,6 +107,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `plugin_start_failed` | error | `plugin`, `reason`; its kinds and actions stay, but whatever it runs itself didn't start |
 | `plugin_stop_failed` | error | `plugin`, `reason` |
 | `plugin_action_failed` | error | `plugin`, `action`, `reason`; the voice assistant said sorry instead. What was asked isn't logged |
+| `plugin_claim_failed` | error | `plugin`, `reason`; the question went on to Claude as usual. What was asked isn't logged |
 
 For example: `{container="dispatcher"} | json | event="done"`. Request and result text is never
 logged.

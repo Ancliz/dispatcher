@@ -79,6 +79,11 @@ class Talk:
             self.cancel()
             self.pending = asyncio.create_task(self.listen_again(), name="talk")
 
+    def keep(self) -> None:
+        """Count as something said, so the quiet starts again: while a plugin waits on something slow."""
+        if self.on:
+            self.last_speech = time.monotonic()
+
     def heard(self, satellite: str) -> None:
         """A satellite started processing a command: something was said, so the quiet starts again,
         and listening follows you to that satellite."""

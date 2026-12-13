@@ -39,5 +39,19 @@ def setup(ctx: Context) -> Plugin:
     async def greet(given: dict[str, Any]) -> str:
         return f"Hello, {given['name']}."
 
+    async def claim(body: dict[str, Any]) -> str | None:
+        request = body["request"]
+        if request.startswith("boom"):
+            raise RuntimeError("the claim broke")
+        if body.get("more"):
+            return "More from sample." if claimed else None
+        if request.startswith("sample:"):
+            claimed.append(request)
+            return f"Sample has {request.removeprefix('sample:').strip()}."
+        return None
+
+    claimed: list[str] = []
+    ctx.claim_questions(claim)
+
     ctx.add_tool(Tool("greet", "Greet someone by name.", greet, {"name": {"type": "string"}}, ("name",)))
     return Sample(ctx)

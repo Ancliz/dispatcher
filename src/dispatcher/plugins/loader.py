@@ -8,7 +8,7 @@ from typing import Any
 from dispatcher.tools import Tool
 from dispatcher.jobs.kinds import Kind
 from dispatcher.plugins import PluginError
-from dispatcher.plugins.context import Action, Context, Plugin
+from dispatcher.plugins.context import Action, Claim, Context, Plugin
 from dispatcher.voice.commands import Reply
 from dispatcher.voice.replies import PLUGIN_FAILED
 
@@ -27,6 +27,19 @@ def guarded(plugin: str, name: str, action: Action) -> Action:
     return run
 
 
+def guarded_claim(plugin: str, claim: Claim) -> Claim:
+    """The claim, leaving the question to the core instead of failing it when it raises."""
+    async def run(body: dict[str, Any]) -> Reply | None:
+        try:
+            return await claim(body)
+        except Exception as err:
+            log.error("plugin %s's claim failed, so the question goes on as usual: %s: %s", plugin,
+                      type(err).__name__, err,
+                      extra={"event": "plugin_claim_failed", "plugin": plugin, "reason": str(err)})
+            return None
+    return run
+
+
 class Plugins:
     """The plugins that loaded, by name. `load` adds each one's kinds, actions and tools to the dicts given."""
 
@@ -35,7 +48,8 @@ class Plugins:
         self.started: list[str] = []
 
     def load(self, names: Sequence[str], context: Callable[[str], Context],
-             kinds: dict[str, Kind], actions: dict[str, Action], tools: dict[str, Tool]) -> None:
+             kinds: dict[str, Kind], actions: dict[str, Action], tools: dict[str, Tool],
+             claims: list[Claim] | None = None) -> None:
         for name in names:
             if name in self.loaded:
                 continue
@@ -55,6 +69,8 @@ class Plugins:
             kinds.update(ctx.kinds)
             actions.update({action: guarded(name, action, run) for action, run in ctx.actions.items()})
             tools.update(ctx.tools)
+            if claims is not None:
+                claims.extend(guarded_claim(name, claim) for claim in ctx.claims)
             self.loaded[name] = plugin
             log.info("loaded plugin %s, with %d kind(s) of job, %d voice action(s) and %d tool(s)", name, len(ctx.kinds),
                      len(ctx.actions), len(ctx.tools),

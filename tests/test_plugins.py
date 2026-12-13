@@ -110,3 +110,23 @@ def test_plugins_are_named_in_the_environment(monkeypatch):
     assert parser(defaults()).parse_args([]).plugins == ["desktop", "claude_code"]
     assert parser(defaults()).parse_args(["--plugins", "a,b"]).plugins == ["a", "b"]
     assert names("") == []
+
+
+def test_a_plugin_claims_the_questions_that_are_its_own(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+
+    async def body(d, fake):
+        more_before = await say(d, action="more")
+        mine = await say(d, action="ask", request="sample: the lamp")
+        more_after = await say(d, action="more")
+        theirs = await answer(d, action="ask", request="what's the tallest mountain?")
+        broken = await answer(d, action="ask", request="boom goes the question")
+        return more_before, mine, more_after, theirs, broken, [j["request"] for j in d.jobs.recent(10)]
+
+    more_before, mine, more_after, theirs, broken, jobs = run_dispatcher(tmp_path, body, plugins=["sample_plugin"])
+    assert more_before == "There's nothing to follow up yet."
+    assert mine == "Sample has the lamp." and more_after == "More from sample."
+    # Questions the plugin leaves, or whose claim raises, go to Claude as usual
+    assert theirs["note"] and broken["note"]
+    assert sorted(jobs) == ["boom goes the question", "what's the tallest mountain?"]
+    assert any(getattr(r, "event", None) == "plugin_claim_failed" for r in caplog.records)

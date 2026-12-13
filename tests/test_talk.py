@@ -100,6 +100,18 @@ def test_speech_keeps_it_on():
     assert asyncio.run(main()) == (["start_conversation"], True)
 
 
+def test_keep_counts_as_speech_without_moving_the_satellite():
+    async def main():
+        t, home, states = made(minutes=0.5)
+        t.changed(SWITCH, "on")
+        t.last_speech = time.monotonic() - 31
+        t.keep()
+        t.changed("assist_satellite.study", "idle")
+        await settle(t)
+        return [c[1] for c in home.calls], t.on, t.satellite
+    assert asyncio.run(main()) == (["start_conversation"], True, "assist_satellite.study")
+
+
 def test_if_it_can_t_listen_again_it_turns_itself_off():
     async def main():
         t, home, states = made()

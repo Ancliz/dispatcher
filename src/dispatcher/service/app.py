@@ -71,7 +71,8 @@ class Dispatcher:
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox)
         self.plugins = Plugins()
-        self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra)
+        self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra,
+                          self.voice.claims)
         self.learner = Learner(args.ha_url, args.ha_token, os.path.join(self.private, "learned.json"), args.learn_hours)
         self.learning: asyncio.Task[None] | None = None
 
@@ -82,7 +83,8 @@ class Dispatcher:
         return Context(name, self.args, data, logging.getLogger(f"dispatcher.plugins.{name}"), self.jobs, self.notes,
                        self.index, self.house.speaker, self.house.answers, self.projects, self.ready_gateway,
                        frozenset(self.jobs.kinds), frozenset(self.voice.actions), self.toolbox.names(),
-                       local_only=lambda: self.house.local_only)
+                       local_only=lambda: self.house.local_only, start_talking=self.house.start_talking,
+                       keep_talking=self.house.keep_talking)
 
     def ready_gateway(self) -> PrivacyGateway:
         """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing

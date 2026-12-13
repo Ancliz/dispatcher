@@ -80,6 +80,8 @@ class Voice:
         self.create_project = create_project
         self.toolbox = toolbox
         self.pending: Pending | None = None
+        # Plugins' claims, asked first about each question for Claude (see plugins.context.Context.claim_questions)
+        self.claims: list[Callable[[dict[str, Any]], Awaitable[Reply | None]]] = []
         self.actions: dict[str, Callable[[dict[str, Any]], Awaitable[Reply]]] = {
             "ask": self.ask, "latest": self.latest, "approve": self.approve, "cancel": self.cancel,
             "updates": self.updates, "follow": self.follow, "project": self.project, "pick": self.pick,
@@ -98,6 +100,9 @@ class Voice:
         if self.house.local_only:
             return LOCAL_ONLY, LOCAL_NOTE
         text = request.strip()
+        claimed = await self.claimed({"request": text, "think": think})
+        if claimed is not None:
+            return claimed
         found = self.project_for(text)
         last = self.recent()
         if last is not None and carries_on(found, last["project"]):
@@ -105,6 +110,14 @@ class Voice:
         if found.candidates:
             return self.ask_which(text, think, found.candidates)
         return self.queue(text, think, found.project)
+
+    async def claimed(self, body: dict[str, Any]) -> Reply | None:
+        """The reply of the first plugin to claim the question, or None."""
+        for claim in self.claims:
+            reply = await claim(body)
+            if reply is not None:
+                return reply
+        return None
 
     def recent(self) -> Job | None:
         """Claude's last answer to a question, if it came within FOLLOW_SECONDS."""
@@ -175,6 +188,9 @@ class Voice:
         text = request.strip() if isinstance(request, str) and request.strip() else "Tell me more about that."
         if self.house.local_only:
             return LOCAL_ONLY, LOCAL_NOTE
+        claimed = await self.claimed({"request": text, "think": False, "more": True})
+        if claimed is not None:
+            return claimed
         last = self.jobs.latest_answered(("quick", "think"))
         if last is None:
             return "There's nothing to follow up yet."

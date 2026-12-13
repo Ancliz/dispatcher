@@ -91,6 +91,20 @@ class House:
         if self.connected:
             await self.selects.fill()
 
+    async def start_talking(self) -> None:
+        """Turn conversation mode on, if there is one. A failure is logged, not raised."""
+        if self.home is None or self.talk is None or self.talk.on:
+            return
+        try:
+            await self.home.call("input_boolean", "turn_on", {"entity_id": self.talk.entity})
+        except HomeAssistantError as err:
+            log.warning("couldn't turn conversation mode on: %s", err,
+                        extra={"event": "talk_failed", "satellite": None, "reason": str(err)})
+
+    def keep_talking(self) -> None:
+        if self.talk is not None:
+            self.talk.keep()
+
     def converse(self, message: str, prompt: str) -> bool:
         """Have the satellite last spoken to say `message` and listen for the answer, without the wake
         word, once it's finished what it's saying. `prompt` tells the language model what the answer is

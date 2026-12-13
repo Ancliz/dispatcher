@@ -72,6 +72,12 @@ def setup(ctx: Context) -> Plugin:
   `ToolError` if it can't be done. The call doesn't run when the model makes it: the satellite asks
   the question, and it runs only on a yes there. Reading things, and changes that are easily undone,
   need no `confirm`.
+- **Claiming questions:** `ctx.claim_questions(claim)` has the plugin asked first about every
+  question on its way to Claude, by voice or from the local model, and "tell me more". `claim` takes
+  `{"request": ..., "think": ...}` (with `"more": true` for a follow-up) and returns the reply,
+  having dealt with the question, or `None` to leave it to the core. Plugins are asked in the order
+  they loaded; one whose claim raises is logged (`plugin_claim_failed`) and the question goes on as
+  usual. Local only is checked before any plugin is asked.
 - A name that's already taken, by the dispatcher or a plugin loaded earlier, stops the plugin loading.
 
 ## What a plugin is given
@@ -89,6 +95,8 @@ def setup(ctx: Context) -> Plugin:
 | `projects` | Which notes project a question goes in, and making projects |
 | `gateway` | The redaction gateway, up to date: call `ctx.gateway()` each time. `redact(text)` replaces every identifier; `redact(text, names=False)` replaces only secrets and personal details (see [Redaction](redaction.md#secrets-only)). It raises `PrivacyGatewayError` when it can't run, and then nothing may be sent out of the house |
 | `local_only` | Whether the Local only switch is on: `ctx.local_only()`. While it is, nothing may be sent to Claude, so a plugin that sends anything refuses, as the core does |
+| `start_talking` | Turns conversation mode on: `await ctx.start_talking()`. Does nothing without conversation mode set up |
+| `keep_talking` | Counts as something said, so conversation mode doesn't turn itself off for quiet: `ctx.keep_talking()`, while you wait on something slow that will be spoken |
 
 These are the dispatcher's own parts. Use them, but don't replace them.
 

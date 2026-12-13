@@ -26,6 +26,18 @@ TOOL_NAME = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 # for the local language model (see voice.commands.Voice)
 Action = Callable[[dict[str, Any]], Awaitable[Reply]]
 
+# Claims a question on its way to Claude: takes {"request": ..., "think": ...} (with "more": true for "tell
+# me more") and returns the reply, having dealt with it, or None to leave it to the core
+Claim = Callable[[dict[str, Any]], Awaitable[Reply | None]]
+
+
+def nothing() -> None:
+    pass
+
+
+async def nothing_async() -> None:
+    pass
+
 
 class Plugin:
     """What a plugin's setup returns when it has something to run, such as a server or a timer. Both
@@ -57,6 +69,9 @@ class Context:
                   PrivacyGatewayError
                   when it can't run, and then nothing may be sent out of the house
         local_only  whether the Local only switch is on: while it is, nothing may be sent to Claude
+        start_talking   turns conversation mode on, so the satellite keeps listening after each reply
+        keep_talking    counts as something said, so conversation mode doesn't turn itself off for
+                        quiet while something it's waiting for (a long job, say) is still running
 
     Kinds, actions and tools added here join the service only if setup returns without raising."""
     name: str
@@ -74,6 +89,9 @@ class Context:
     taken_actions: Collection[str] = ()
     taken_tools: Collection[str] = ()
     local_only: Callable[[], bool] = lambda: False
+    start_talking: Callable[[], Awaitable[None]] = nothing_async
+    keep_talking: Callable[[], None] = nothing
+    claims: list[Claim] = field(default_factory=list[Claim])
     kinds: dict[str, Kind] = field(default_factory=dict[str, Kind])
     actions: dict[str, Action] = field(default_factory=dict[str, Action])
     tools: dict[str, Tool] = field(default_factory=dict[str, Tool])
@@ -90,6 +108,12 @@ class Context:
         if name in self.taken_actions or name in self.actions:
             raise PluginError(f"there's already a voice action called {name!r}")
         self.actions[name] = action
+
+    def claim_questions(self, claim: Claim) -> None:
+        """Be asked first about every question on its way to Claude, by voice or from the local model, and
+        take the ones that are yours: `claim` returns the reply, having dealt with the question, or None to
+        leave it to the core. One that raises is logged and left out of that question."""
+        self.claims.append(claim)
 
     def add_tool(self, tool: Tool) -> None:
         """A tool for the local language model, which calls it through a Home Assistant script that sends
