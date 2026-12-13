@@ -2007,11 +2007,176 @@
       "description": "What Claude Code's turns would cost, as it reports them. On a subscription nothing is billed per turn"
     },
     {
+      "type": "stat",
+      "title": "Claude Code sessions",
+      "gridPos": {
+        "x": 0,
+        "y": 32,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"session_opened\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Claude Code sessions opened (\"let's work on ... with Claude Code\")"
+    },
+    {
+      "type": "stat",
+      "title": "Session turns",
+      "gridPos": {
+        "x": 6,
+        "y": 32,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"claude_code_queued\" | in_session=\"true\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Questions that went to an open session"
+    },
+    {
+      "type": "stat",
+      "title": "Session lost focus",
+      "gridPos": {
+        "x": 12,
+        "y": 32,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"session_unfocused\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Times a session lost the focus: asked to leave, another project named, or quiet"
+    },
+    {
+      "type": "stat",
+      "title": "Session length, p95",
+      "gridPos": {
+        "x": 18,
+        "y": 32,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "quantile_over_time(0.95, {$selector} | json | event=\"session_closed\" | unwrap minutes [$__range])",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          },
+          "unit": "m"
+        },
+        "overrides": []
+      },
+      "description": "How long sessions stayed open, in minutes"
+    },
+    {
       "type": "timeseries",
       "title": "Claude answer time",
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -2058,7 +2223,7 @@
       "title": "Claude tokens",
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -2111,7 +2276,7 @@
       "title": "Redaction",
       "gridPos": {
         "x": 0,
-        "y": 40,
+        "y": 44,
         "w": 12,
         "h": 8
       },
@@ -2164,7 +2329,7 @@
       "title": "Term list",
       "gridPos": {
         "x": 12,
-        "y": 40,
+        "y": 44,
         "w": 12,
         "h": 8
       },
@@ -2207,7 +2372,7 @@
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -2255,7 +2420,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 48,
+        "y": 52,
         "w": 12,
         "h": 8
       },
@@ -2298,7 +2463,7 @@
       "title": "Job events",
       "gridPos": {
         "x": 0,
-        "y": 56,
+        "y": 60,
         "w": 12,
         "h": 8
       },
@@ -2340,7 +2505,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 56,
+        "y": 60,
         "w": 12,
         "h": 8
       },
@@ -2392,7 +2557,7 @@
       "title": "Held and approved (audit)",
       "gridPos": {
         "x": 0,
-        "y": 64,
+        "y": 68,
         "w": 24,
         "h": 8
       },
@@ -2418,7 +2583,7 @@
       "title": "Sent to Claude (audit)",
       "gridPos": {
         "x": 0,
-        "y": 72,
+        "y": 76,
         "w": 24,
         "h": 8
       },
@@ -2444,7 +2609,7 @@
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 80,
+        "y": 84,
         "w": 24,
         "h": 8
       },
@@ -2469,7 +2634,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 88,
+        "y": 92,
         "w": 24,
         "h": 10
       },
