@@ -56,6 +56,7 @@ class Context:
                   identifier, redact(text, names=False) only secrets and personal details. It raises
                   PrivacyGatewayError
                   when it can't run, and then nothing may be sent out of the house
+        local_only  whether the Local only switch is on: while it is, nothing may be sent to Claude
 
     Kinds, actions and tools added here join the service only if setup returns without raising."""
     name: str
@@ -72,6 +73,7 @@ class Context:
     taken_kinds: Collection[str] = ()
     taken_actions: Collection[str] = ()
     taken_tools: Collection[str] = ()
+    local_only: Callable[[], bool] = lambda: False
     kinds: dict[str, Kind] = field(default_factory=dict[str, Kind])
     actions: dict[str, Action] = field(default_factory=dict[str, Action])
     tools: dict[str, Tool] = field(default_factory=dict[str, Tool])

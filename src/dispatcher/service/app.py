@@ -81,7 +81,8 @@ class Dispatcher:
         os.makedirs(data, exist_ok=True)
         return Context(name, self.args, data, logging.getLogger(f"dispatcher.plugins.{name}"), self.jobs, self.notes,
                        self.index, self.house.speaker, self.house.answers, self.projects, self.ready_gateway,
-                       frozenset(self.jobs.kinds), frozenset(self.voice.actions), self.toolbox.names())
+                       frozenset(self.jobs.kinds), frozenset(self.voice.actions), self.toolbox.names(),
+                       local_only=lambda: self.house.local_only)
 
     def ready_gateway(self) -> PrivacyGateway:
         """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing
