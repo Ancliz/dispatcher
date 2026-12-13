@@ -1759,11 +1759,259 @@
       "description": "How long Home Assistant took to accept an announcement. For a satellite it's until it finished speaking"
     },
     {
+      "type": "stat",
+      "title": "Claude Code handed",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"claude_code_queued\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Requests handed to Claude Code (the claude_code plugin), by the local model or the \"ask Claude Code\" sentences"
+    },
+    {
+      "type": "stat",
+      "title": "Claude Code follow-ups",
+      "gridPos": {
+        "x": 4,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"claude_code_queued\" | follow_up=\"true\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Of those, how many carried on Claude Code's last session"
+    },
+    {
+      "type": "stat",
+      "title": "Claude Code answered",
+      "gridPos": {
+        "x": 8,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"claude_code_answered\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Requests Claude Code answered"
+    },
+    {
+      "type": "stat",
+      "title": "Claude Code failed",
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"failed\" | kind=\"claude_code\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Claude Code jobs that failed: the runner couldn't be reached, a turn ran over its time or budget, or Claude Code failed"
+    },
+    {
+      "type": "stat",
+      "title": "Claude Code time, p95",
+      "gridPos": {
+        "x": 16,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "quantile_over_time(0.95, {$selector} | json | event=\"claude_code_answered\" | unwrap seconds [$__range])",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          },
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "description": "How long Claude Code took to answer, as the runner measured it"
+    },
+    {
+      "type": "stat",
+      "title": "Claude Code cost",
+      "gridPos": {
+        "x": 20,
+        "y": 28,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(sum_over_time({$selector} | json | event=\"claude_code_answered\" | unwrap cost_usd [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          },
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "description": "What Claude Code's turns would cost, as it reports them. On a subscription nothing is billed per turn"
+    },
+    {
       "type": "timeseries",
       "title": "Claude answer time",
       "gridPos": {
         "x": 0,
-        "y": 28,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1810,7 +2058,7 @@
       "title": "Claude tokens",
       "gridPos": {
         "x": 12,
-        "y": 28,
+        "y": 32,
         "w": 12,
         "h": 8
       },
@@ -1863,7 +2111,7 @@
       "title": "Redaction",
       "gridPos": {
         "x": 0,
-        "y": 36,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1916,7 +2164,7 @@
       "title": "Term list",
       "gridPos": {
         "x": 12,
-        "y": 36,
+        "y": 40,
         "w": 12,
         "h": 8
       },
@@ -1959,7 +2207,7 @@
       "title": "Queue",
       "gridPos": {
         "x": 0,
-        "y": 44,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -2007,7 +2255,7 @@
       "title": "Oldest job",
       "gridPos": {
         "x": 12,
-        "y": 44,
+        "y": 48,
         "w": 12,
         "h": 8
       },
@@ -2050,7 +2298,7 @@
       "title": "Job events",
       "gridPos": {
         "x": 0,
-        "y": 52,
+        "y": 56,
         "w": 12,
         "h": 8
       },
@@ -2092,7 +2340,7 @@
       "title": "Run time and queue wait",
       "gridPos": {
         "x": 12,
-        "y": 52,
+        "y": 56,
         "w": 12,
         "h": 8
       },
@@ -2144,7 +2392,7 @@
       "title": "Held and approved (audit)",
       "gridPos": {
         "x": 0,
-        "y": 60,
+        "y": 64,
         "w": 24,
         "h": 8
       },
@@ -2170,7 +2418,7 @@
       "title": "Sent to Claude (audit)",
       "gridPos": {
         "x": 0,
-        "y": 68,
+        "y": 72,
         "w": 24,
         "h": 8
       },
@@ -2196,7 +2444,7 @@
       "title": "Failures, rejections and warnings",
       "gridPos": {
         "x": 0,
-        "y": 76,
+        "y": 80,
         "w": 24,
         "h": 8
       },
@@ -2221,7 +2469,7 @@
       "title": "All dispatcher logs",
       "gridPos": {
         "x": 0,
-        "y": 84,
+        "y": 88,
         "w": 24,
         "h": 10
       },
