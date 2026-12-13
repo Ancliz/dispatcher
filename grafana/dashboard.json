@@ -2012,7 +2012,7 @@
       "gridPos": {
         "x": 0,
         "y": 32,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -2051,9 +2051,9 @@
       "type": "stat",
       "title": "Session turns",
       "gridPos": {
-        "x": 6,
+        "x": 4,
         "y": 32,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -2092,9 +2092,9 @@
       "type": "stat",
       "title": "Session lost focus",
       "gridPos": {
-        "x": 12,
+        "x": 8,
         "y": 32,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -2133,9 +2133,9 @@
       "type": "stat",
       "title": "Session length, p95",
       "gridPos": {
-        "x": 18,
+        "x": 12,
         "y": 32,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "datasource": {
@@ -2170,6 +2170,88 @@
         "overrides": []
       },
       "description": "How long sessions stayed open, in minutes"
+    },
+    {
+      "type": "stat",
+      "title": "Sessions written up",
+      "gridPos": {
+        "x": 16,
+        "y": 32,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"session_noted\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "purple"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Session notes written to the notes repo when a session closed"
+    },
+    {
+      "type": "stat",
+      "title": "Write-ups failed",
+      "gridPos": {
+        "x": 20,
+        "y": 32,
+        "w": 4,
+        "h": 4
+      },
+      "datasource": {
+        "type": "loki",
+        "uid": "${DS_LOKI}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(count_over_time({$selector} | json | event=\"session_note_failed\" [$__range]))",
+          "queryType": "instant"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value",
+        "graphMode": "none"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "noValue": "No data",
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "red"
+          }
+        },
+        "overrides": []
+      },
+      "description": "Sessions that closed without a note: the summary failed or the notes couldn't be written"
     },
     {
       "type": "timeseries",
