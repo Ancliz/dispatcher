@@ -80,6 +80,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `talk_on` | info | `satellite`: conversation mode was turned on, listening on that satellite |
 | `talk_off` | info | Conversation mode was turned off |
 | `talk_quiet` | info | `seconds`: nothing was said for `DISPATCH_TALK_MINUTES`, so conversation mode turned itself off |
+| `talk_reset` | info | The switch was found on when Home Assistant connected, left on by a dispatcher that stopped mid-conversation, so it was turned off |
 | `talk_failed` | error, warning | `satellite`, `reason`: a satellite couldn't be asked to listen again, so conversation mode is off; or the switch couldn't be turned off |
 | `notes_error` | warning | `reason`, `job` if a question went without its notes: the notes couldn't be read |
 | `memory_proposed` | info | `project`, `decision` (the file name), `supersedes`: a decision from an answer, written for review |

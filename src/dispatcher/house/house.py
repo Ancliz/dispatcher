@@ -190,6 +190,19 @@ class House:
         self.connected = True
         await self.selects.fill()
         await self.read_local_only()
+        await self.read_talk()
+
+    async def read_talk(self) -> None:
+        """Read conversation mode's switch, which may have been left on by the last run."""
+        if self.talk is None or self.home is None:
+            return
+        try:
+            state = await self.home.state(self.talk.entity)
+        except HomeAssistantError as err:
+            log.warning("couldn't read %s: %s", self.talk.entity, err,
+                        extra={"event": "talk_failed", "satellite": None, "reason": str(err)})
+            return
+        await self.talk.sync(state or "unknown")
 
     async def read_local_only(self) -> None:
         """Read the local only switch, whose changes are followed from then on. Unreadable, it's left as it was."""

@@ -127,3 +127,83 @@ def test_the_clip_is_a_short_silent_wav():
     with wave.open(io.BytesIO(talk.clip())) as w:
         frames = w.readframes(w.getnframes())
         assert w.getnframes() / w.getframerate() == 0.1 and set(frames) == {0}
+
+def test_the_idle_between_the_clip_and_the_listen_doesn_t_ask_again(monkeypatch):
+    monkeypatch.setattr(talk, "GRACE", 0.3)
+    monkeypatch.setattr(talk, "STALE", 0.05)
+
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        t.changed("assist_satellite.study", "idle")
+        await settle(t)
+        t.changed("assist_satellite.study", "responding")  # the clip playing
+        t.changed("assist_satellite.study", "idle")  # the clip has played; the listen hasn't opened yet
+        await asyncio.sleep(0.05)
+        states["assist_satellite.study"] = "listening"
+        t.changed("assist_satellite.study", "listening")
+        await settle(t)
+        await asyncio.sleep(0.1)  # the listen stays open a while
+        states["assist_satellite.study"] = "idle"
+        t.changed("assist_satellite.study", "idle")  # that listen ended: ask for the next
+        await settle(t)
+        return [c[1] for c in home.calls]
+    assert asyncio.run(main()) == ["start_conversation", "start_conversation"]
+
+
+def test_a_listen_that_never_starts_is_asked_for_again_after_the_grace(monkeypatch):
+    monkeypatch.setattr(talk, "GRACE", 0.05)
+
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        t.changed("assist_satellite.study", "idle")
+        await settle(t)
+        t.changed("assist_satellite.study", "idle")
+        await settle(t)
+        return [c[1] for c in home.calls]
+    assert asyncio.run(main()) == ["start_conversation", "start_conversation"]
+
+
+def test_listens_that_end_at_once_turn_it_off(monkeypatch):
+    monkeypatch.setattr(talk, "GRACE", 0)
+    monkeypatch.setattr(talk, "STALE", 0)
+
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        for _ in range(talk.RAPID_LISTENS + 1):
+            t.changed("assist_satellite.study", "listening")
+            t.changed("assist_satellite.study", "idle")
+            await settle(t)
+        return [c[1] for c in home.calls], t.on
+    calls, on = asyncio.run(main())
+    assert calls == ["start_conversation"] * talk.RAPID_LISTENS + ["turn_off"] and not on
+
+def test_a_switch_left_on_by_the_last_run_is_turned_off_and_one_turned_off_unseen_stops_it():
+    async def main():
+        t, home, states = made()
+        await t.sync("on")  # left on: the next "let's talk" would change nothing
+        left = list(home.calls)
+        home.calls.clear()
+        t.changed(SWITCH, "on")
+        await t.sync("on")  # on and talking: kept
+        kept = t.on
+        await t.sync("off")  # turned off while disconnected
+        return left, kept, t.on, home.calls
+    assert asyncio.run(main()) == ([("input_boolean", "turn_off", {"entity_id": SWITCH})], True, False, [])
+
+
+def test_an_idle_just_after_the_listen_opened_leaves_it_alone(monkeypatch):
+    monkeypatch.setattr(talk, "OPEN_LISTEN", 0.2)
+
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        t.changed("assist_satellite.study", "listening")
+        t.changed("assist_satellite.study", "idle")  # Home Assistant finishing the clip, not the listen ending
+        await asyncio.sleep(0.1)
+        early = list(home.calls)
+        await settle(t)  # it never reported the listen ending: asked again after OPEN_LISTEN
+        return early, [c[1] for c in home.calls]
+    assert asyncio.run(main()) == ([], ["start_conversation"])

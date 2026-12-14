@@ -20,9 +20,27 @@ from dispatcher.homeassistant import HomeAssistantError
 
 log = logging.getLogger("dispatcher.talk")
 
-# How long the satellite has to stay quiet before it's asked to listen again, so a listen Home
-# Assistant starts itself (after a reply that asks something) isn't doubled
-SETTLE = 0.3
+# How long the satellite has to stay quiet before it's asked to listen again, so a listen it starts
+# itself (after a reply that asks something) isn't doubled: linux-voice-assistant waits half a second
+# after a reply before it opens the microphone. Two listens at once can leave it stuck, listening
+# without sending audio, until it restarts.
+SETTLE = 1.0
+
+# An idle sooner than this after a listen opened isn't the listen ending: Home Assistant reports the
+# clip's request finished just after the listen it led to has started. The listen is left alone then,
+# for up to OPEN_LISTEN, as Home Assistant may not report it ending.
+STALE = 1.0
+OPEN_LISTEN = 15.0
+
+# How long a satellite has to start a listen it was asked for. Home Assistant shows it idle between
+# the clip and the listen (linux-voice-assistant waits half a second before it opens the microphone),
+# and asking again in that gap cancels the listen, so the idle is ignored until this has passed
+GRACE = 3.0
+
+# More listens than this within RAPID_SECONDS means they're ending at once, not being listened to,
+# so conversation mode turns itself off instead of asking again and again
+RAPID_LISTENS = 6
+RAPID_SECONDS = 10.0
 
 # The clip each listen opens with: a tenth of a second of silence
 CLIP_PATH = "/sounds/listening.wav"
@@ -60,6 +78,11 @@ class Talk:
         self.satellite: str | None = None
         self.last_speech = 0.0
         self.pending: asyncio.Task[None] | None = None
+        # The satellite last asked to listen and when; cleared when it starts
+        self.asked: tuple[str, float] | None = None
+        self.asks: list[float] = []
+        # When the satellite last started listening
+        self.opened = 0.0
 
     def changed(self, entity: str, state: str) -> None:
         """A watched entity changed: the switch, or a satellite."""
@@ -68,6 +91,8 @@ class Talk:
                 self.on = True
                 self.satellite = self.last_satellite()
                 self.last_speech = time.monotonic()
+                self.asked = None
+                self.asks = []
                 log.info("conversation mode on, listening on %s", self.satellite,
                          extra={"event": "talk_on", "satellite": self.satellite})
             elif state == "off" and self.on:
@@ -75,9 +100,27 @@ class Talk:
                 self.cancel()
                 log.info("conversation mode off", extra={"event": "talk_off"})
             return
-        if self.on and entity == self.satellite and state == "idle":
-            self.cancel()
-            self.pending = asyncio.create_task(self.listen_again(), name="talk")
+        if self.on and entity == self.satellite:
+            if state == "idle":
+                self.cancel()
+                stale = time.monotonic() - self.opened < STALE
+                self.pending = asyncio.create_task(self.listen_again(OPEN_LISTEN if stale else SETTLE), name="talk")
+            elif state in ("listening", "processing"):
+                # The listen asked for has started. Not "responding": that's the clip playing before it
+                self.asked = None
+                if state == "listening":
+                    self.opened = time.monotonic()
+
+    async def sync(self, state: str) -> None:
+        """Home Assistant (re)connected and the switch reads `state`. On while this isn't talking, it was
+        left on by a dispatcher that stopped mid-conversation: turned off, so the next "let's talk" turns
+        it on again (it's an input_boolean, so turning on one already on changes nothing)."""
+        if state == "on" and not self.on:
+            log.info("conversation mode was left on, so it's off until it's turned on again",
+                     extra={"event": "talk_reset"})
+            await self.turn_off()
+        elif state != "on" and self.on:
+            self.changed(self.entity, "off")
 
     def keep(self) -> None:
         """Count as something said, so the quiet starts again: while a plugin waits on something slow."""
@@ -96,10 +139,25 @@ class Talk:
             self.pending.cancel()
         self.pending = None
 
-    async def listen_again(self) -> None:
-        await asyncio.sleep(SETTLE)
+    async def listen_again(self, wait: float) -> None:
+        await asyncio.sleep(wait)
         satellite = self.satellite
         if not self.on or satellite is None or self.satellite_state(satellite) != "idle":
+            return
+        if self.asked is not None and self.asked[0] == satellite:
+            wait = GRACE - (time.monotonic() - self.asked[1])
+            if wait > 0:
+                # Still starting the listen asked for: if it never does, ask again after the grace
+                await asyncio.sleep(wait)
+                if not self.on or self.satellite != satellite or self.satellite_state(satellite) != "idle":
+                    return
+                log.debug("%s didn't start listening, so asking again", satellite)
+        now = time.monotonic()
+        self.asks = [a for a in self.asks if now - a < RAPID_SECONDS] + [now]
+        if len(self.asks) > RAPID_LISTENS:
+            log.error("%s keeps ending its listens at once, so conversation mode is off", satellite,
+                      extra={"event": "talk_failed", "satellite": satellite, "reason": "listens ending at once"})
+            await self.turn_off()
             return
         quiet = time.monotonic() - self.last_speech
         if quiet > self.quiet_seconds:
@@ -107,11 +165,14 @@ class Talk:
                      extra={"event": "talk_quiet", "seconds": round(quiet)})
             await self.turn_off()
             return
+        # Set before the call, which can last until the clip has played
+        self.asked = (satellite, now)
         try:
             await self.home.call("assist_satellite", "start_conversation", {
                 "entity_id": satellite, "start_media_id": self.clip_url, "preannounce": False,
                 "extra_system_prompt": ""})
         except HomeAssistantError as err:
+            self.asked = None
             log.error("couldn't listen again on %s, so conversation mode is off: %s", satellite, err,
                       extra={"event": "talk_failed", "satellite": satellite, "reason": str(err)})
             await self.turn_off()
