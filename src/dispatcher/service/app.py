@@ -17,6 +17,7 @@ from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.kinds import Asker, redacting
 from dispatcher.service.learning import Learner
 from dispatcher.service.local import LocalLog
+from dispatcher.service.mcp import MemoryServer
 from dispatcher.service.projects import Projects
 from dispatcher.tools.monitoring import Monitoring
 from dispatcher.tools.toolbox import Toolbox
@@ -78,6 +79,8 @@ class Dispatcher:
                            self.toolbox)
         self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for, self.toolbox.names,
                               lambda: self.house.local_only, args.conversations)
+        self.memory_server = MemoryServer(args.mcp_token, self.toolbox, self.notes, self.index) if args.mcp_token else None
+        log.info("the memory's MCP server is %s", "at /mcp" if self.memory_server else "off: DISPATCH_MCP_TOKEN isn't set")
         self.plugins = Plugins()
         self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra,
                           self.voice.claims)

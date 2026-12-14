@@ -64,6 +64,8 @@ class Api:
         app.router.add_post("/conversations/local", self.local_turn)
         app.router.add_post("/recall", self.recall)
         app.router.add_get(CLIP_PATH, self.listening)
+        if self.dispatcher.memory_server is not None:
+            self.dispatcher.memory_server.add_routes(app)
 
     async def health(self, request: web.Request) -> web.Response:
         return web.json_response({"status": "ok", "version": VERSION, "started": self.dispatcher.started,

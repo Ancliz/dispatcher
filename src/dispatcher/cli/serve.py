@@ -75,6 +75,8 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
     p.add_argument("--models-offline", action="store_true",
                    default=env("DISPATCH_MODELS_OFFLINE", "0").lower() in ("1", "true", "yes", "on"),
                    help="only use a model already in --models, never download one (the image has it)")
+    p.add_argument("--mcp-token", default=env("DISPATCH_MCP_TOKEN", ""),
+                   help="the bearer token for the memory's MCP server at /mcp, for Claude Code; empty turns it off")
     p.add_argument("--plugins", type=names, default=names(env("DISPATCH_PLUGINS", "")),
                    help="Python modules to load as plugins, comma-separated (see docs/plugins.md)")
     p.set_defaults(run=run, ha_url=d.ha_url, ha_token=d.ha_token)

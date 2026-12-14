@@ -70,6 +70,9 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`: a brief's decisions were searched; never what was searched for |
 | `memory_searched` | info | `project`, `hits`, `words` (whether words were given), `by_meaning` (notes the embedding model found): the memory was searched or listed; never what for |
+| `mcp_initialized` | info | `version`: a client started using the memory server |
+| `mcp_called` | info | `tool`, `ok`: a memory server tool was called; never what with, or what it returned |
+| `mcp_refused` | warning | `reason` (`token` or `origin`): a request to the memory server was refused |
 | `memory_related` | info | `hits`, `best`: notes like one note were found, for its related block or read_memory |
 | `note_linked` | info | `source`, `target`, `added`: a link was added to a note's related block |
 | `notes_related` | info | `note`, `related`: a new note was given its related block |

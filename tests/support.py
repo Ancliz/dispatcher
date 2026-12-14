@@ -135,7 +135,7 @@ def args(tmp_path, url):
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
         conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3,
         local_entity="input_boolean.claude_local_only", plugins=[], prometheus_url="", loki_url="",
-        embeddings=False, models=str(tmp_path / "models"), models_offline=True)
+        embeddings=False, models=str(tmp_path / "models"), models_offline=True, mcp_token="")
 
 
 def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=()):

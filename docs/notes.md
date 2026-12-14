@@ -183,6 +183,34 @@ An exchange logged before anchors were added has no block id in its log, so a li
 place in the log) is followed by the index and `read_memory`, but Obsidian opens the day's log at the
 top rather than at the exchange. Old logs aren't rewritten to add the ids.
 
+## The memory server, for Claude Code
+
+The dispatcher serves the memory to Claude Code as an MCP server at `/mcp`, with four tools:
+`search_memory` and `read_memory` (the local model's own), `link_memory` (a link with why, in the
+first note's related block) and `propose_decision` (written as `proposed`, with `proposed_by: Claude
+Code`, and given a related block). Its instructions tell Claude Code to search whenever something from
+before comes up, link notes that belong together, and propose a decision when something is settled.
+
+- **Who can reach it:** every request needs the bearer token, `DISPATCH_MCP_TOKEN`; without it set, there's
+  no `/mcp`. A request with an `Origin` header, which only a browser sends, is refused, so a web page
+  can't reach it.
+- **Names:** what it reads has the real names put back, as decided for Claude Code, and then secrets and
+  personal details are taken out again by the gateway's secrets-only mode. If the gateway can't run,
+  notes go as stored, with placeholders. What it writes is fully redacted, like every note, and left
+  uncommitted for review.
+- **By voice:** claude-runner gives each session the server, when it has the token as
+  `CLAUDE_RUNNER_MEMORY_TOKEN`, and allows its four tools.
+- **At the keyboard,** once for every project:
+
+  ```sh
+  claude mcp add --transport http --scope user memory http://127.0.0.1:11437/mcp \
+      --header "Authorization: Bearer <DISPATCH_MCP_TOKEN's value>"
+  ```
+
+It's MCP's Streamable HTTP transport without sessions or an event stream: each POST is one JSON-RPC
+message answered with JSON, and GET and DELETE are refused (405), which the protocol allows. Checked
+with the official MCP Python client (mcp 2.3): it starts, lists the tools, calls them and closes.
+
 ## Recall
 
 Before a question is answered, the notes it clearly refers to are found by meaning and given with it,
