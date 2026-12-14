@@ -7,6 +7,34 @@ that set it, so `git log v0.1.2..v0.1.3` lists what went into 0.1.3.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-14
+
+Plugins can claim questions and keep a conversation going, which Claude Code sessions use, and
+conversation mode no longer gets stuck.
+
+### Added
+
+- Plugins can see whether the Local only switch is on, as `ctx.local_only()`, so one that sends
+  anything to Claude can refuse while it is.
+- Plugins can claim questions on their way to Claude (`ctx.claim_questions`), turn conversation mode
+  on (`ctx.start_talking`) and keep it from turning itself off while they wait on something slow
+  (`ctx.keep_talking`).
+- The notes repo takes session notes (`<project>/sessions/`) and revised states from plugins:
+  `Notes.write_session`, `latest_session` and `write_state`.
+- The Grafana dashboard has Claude Code rows (requests, sessions, write-ups), from the claude_code plugin's events.
+
+### Fixed
+
+- Conversation mode no longer gets stuck asking the satellite to listen about twice a second. It
+  asked again in the half second between the clip and the listen opening, which cancelled each
+  listen, and could leave linux-voice-assistant listening without sending audio until it restarted.
+  It now waits a second before asking, so a listen the satellite opens itself comes first; gives a
+  listen 3 seconds to start; ignores the idle Home Assistant reports just after a listen opens; and
+  turns itself off if listens keep ending at once.
+- "Let's talk" works again after the dispatcher restarts mid-conversation. The switch was left on,
+  so turning it on changed nothing; it's now read when Home Assistant connects, and turned off if
+  it was left on.
+
 ## 0.3.0 - 2026-12-13
 
 The local model reads the shared notes, jobs and monitoring itself, and anything destructive waits
