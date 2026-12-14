@@ -3,7 +3,7 @@ Assistant, in capture mode. All names are made up."""
 
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
-import logging, os, time
+import logging, os, re, time
 from datetime import datetime
 
 from dispatcher.claude.answer import Answer, Memory
@@ -107,7 +107,13 @@ def test_an_answer_s_proposed_decision_is_written_to_its_project(tmp_path, caplo
     assert loose == "It's the fix."  # no project, so nothing kept
     written = (tmp_path / "notes" / "homelab" / "decisions" / "0001-cable-for-host-1.md").read_text()
     assert "status: proposed\nproposed_by: job 1\n" in written
-    assert written.endswith("# Cable for <HOST-1>\n\n<PERSON-1> will run it.")  # a name that slipped in is redacted
+    assert "# Cable for <HOST-1>\n\n<PERSON-1> will run it.\n\n" in written  # a name that slipped in is redacted
+    # It says where it came from, and the day's log links back to it
+    cited = re.search(r"\n\nProposed in \[the conversation\]\(\.\./conversations/(\d{4}-\d\d-\d\d)\.md#\^(e\d{4})\)\.$", written)
+    assert cited
+    day = (tmp_path / "notes" / "homelab" / "conversations" / f"{cited.group(1)}.md").read_text()
+    assert f"**You:** fix it ^{cited.group(2)}" in day
+    assert "Proposed [decision 0001](../decisions/0001-cable-for-host-1.md), for review." in day
     assert "job 2 proposed a decision but has no project" in caplog.text
 
 

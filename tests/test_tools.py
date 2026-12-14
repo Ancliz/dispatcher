@@ -234,6 +234,18 @@ def test_read_memory_by_id_or_day(box, tmp_path):
         use(box, "read_memory", id="homelab/nope")
 
 
+def test_read_memory_shows_what_a_note_links_to_is_linked_from_and_is_like(box, tmp_path):
+    box.toolbox.index.embedder = FakeEmbedder()
+    notes = Notes(str(tmp_path / "notes"))
+    write_exchange(notes, datetime(2026, 12, 14, 9, 0), 1, "homelab", "should backups move", "Yes.", "Copies go nightly. " * 10,
+                   proposed="0001-nightly-backups.md")
+    note = use(box, "read_memory", id="homelab/decisions/0001-nightly-backups")
+    assert note.endswith("Linked from:\n  - homelab/conversations/2026-12-14#e0900: should backups move\n"
+                         "Related:\n  - homelab/state: Homelab: where it stands")
+    asked = use(box, "read_memory", id="homelab/conversations/2026-12-14#e0900")
+    assert "Links to:\n  - homelab/decisions/0001-nightly-backups: Back up nightly\n" in asked
+
+
 def test_recall_gives_the_notes_a_question_refers_to_with_real_names(box, tmp_path):
     box.toolbox.index.embedder = FakeEmbedder()
     notes = Notes(str(tmp_path / "notes"))

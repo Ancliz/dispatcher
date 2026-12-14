@@ -253,7 +253,8 @@ script:
   read_memory:
     alias: Read a memory note
     description: >-
-      Reads one note in full by the id search_memory gave, or everything asked and answered on one day.
+      Reads one note in full by the id search_memory gave, with the ids of notes linked to it or like it,
+      to read next; or everything asked and answered on one day.
     icon: mdi:text-box-outline
     mode: parallel
     fields:

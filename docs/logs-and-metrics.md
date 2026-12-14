@@ -70,6 +70,11 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`: a brief's decisions were searched; never what was searched for |
 | `memory_searched` | info | `project`, `hits`, `words` (whether words were given), `by_meaning` (notes the embedding model found): the memory was searched or listed; never what for |
+| `memory_related` | info | `hits`, `best`: notes like one note were found, for its related block or read_memory |
+| `note_linked` | info | `source`, `target`, `added`: a link was added to a note's related block |
+| `notes_related` | info | `note`, `related`: a new note was given its related block |
+| `decision_cited` | info | `note`, `source`: a decision was given the line saying where it came from |
+| `links_failed` | warning | `job`, `reason`: a proposed decision couldn't be linked; it and the answer still stand |
 | `memory_recalled` | info | `project`, `hits`, `best` (the best similarity, offered or not): notes were recalled for a question, or none were; never the question |
 | `recall_error` | error | a recall failed unexpectedly; the question goes on without it |
 | `embeddings_loaded` | info | `model`, `seconds`: the embedding model loaded |

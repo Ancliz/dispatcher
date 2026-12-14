@@ -158,7 +158,7 @@ use them.
 | `list_projects` | The notes projects, and which one new questions go in |
 | `read_project` | A project's `state.md` and its decisions |
 | `search_memory` | Searches every note (states, decisions, work sessions, and what was asked and answered by either model) by words, project, kind (`decision`, `conversation`, `session`, `state`) and dates (`since`, `until`). With words, the 6 best matches; without, the newest. Each comes with its id |
-| `read_memory` | One note in full by its id, or every exchange on a day given as `2026-12-15` |
+| `read_memory` | One note in full by its id, with the ids of the notes it links to, that link to it and that are like it in meaning; or every exchange on a day given as `2026-12-15` |
 | `list_jobs` | The jobs that are queued, held or running, and the latest 8 finished: each one's number, model ("think, on Opus 5.5 at high effort"), age, project, request and answer |
 | `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |
 | `where_answers_go` | Where answers go now, and every place they can go |

@@ -18,6 +18,7 @@ from dispatcher.notes import NotesError
 from dispatcher.notes.brief import Brief, brief
 from dispatcher.notes.conversations import write_exchange
 from dispatcher.notes.index import RECALLED, Index, recall_cutoff
+from dispatcher.notes.links import cite, relate
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
@@ -83,8 +84,9 @@ class Asker:
         proposed = self.remember(job, answer.memory, gw) if answer.memory else None
         if proposed:
             full += f"\n\n*(Proposed as decision {proposed}, for review.)*"
-        if self.args.conversations:
-            self.log_exchange(job, out.text, answer, proposed, gw)
+        exchange = self.log_exchange(job, out.text, answer, proposed, gw) if self.args.conversations else None
+        if proposed:
+            self.link_decision(job, proposed, exchange)
         # Kept redacted, so a follow-up sends exactly these again
         reply = f"SAY: {answer.say}\n\n{answer.text}"
         return Outcome(full, gw.restore(answer.say), sent=out.text, reply=reply)
@@ -165,14 +167,27 @@ class Asker:
             return None
         return f"{project}/{name}"
 
-    def log_exchange(self, job: Job, question: str, answer: Answer, proposed: str | None, gw: PrivacyGateway) -> None:
-        """Add the question and Claude's answer to the day's conversation log in the notes repo. Both
-        are already redacted; they're redacted once more in case a name slipped in. A problem is
-        logged, and the answer still stands."""
+    def log_exchange(self, job: Job, question: str, answer: Answer, proposed: str | None, gw: PrivacyGateway) -> str | None:
+        """Add the question and Claude's answer to the day's conversation log in the notes repo, and
+        return the exchange's id. Both are already redacted; they're redacted once more in case a name
+        slipped in. A problem is logged, and the answer still stands."""
         try:
             (question, say, text), _ = gw.redact_parts(question, answer.say, answer.text)
-            write_exchange(self.notes, datetime.now(), job["thread"], job["project"], question, say, text,
-                           proposed.split("/", 1)[1] if proposed else None)
+            return write_exchange(self.notes, datetime.now(), job["thread"], job["project"], question, say, text,
+                                  proposed.split("/", 1)[1] if proposed else None)
         except (NotesError, PrivacyGatewayError) as err:
             log.warning("couldn't log job %d's exchange: %s", job["id"], err,
                         extra={"event": "conversation_log_failed", "job": job["id"], "reason": str(err)})
+            return None
+
+    def link_decision(self, job: Job, proposed: str, exchange: str | None) -> None:
+        """Link a decision Claude just proposed (project/file) to the exchange it came from, which links
+        back to it, and to the notes most like it. A problem is logged, and the answer still stands."""
+        decision = proposed.removesuffix(".md").replace("/", "/decisions/", 1)
+        try:
+            if exchange is not None:
+                cite(self.notes, decision, exchange)
+            relate(self.notes, self.index, decision)
+        except NotesError as err:
+            log.warning("couldn't link job %d's proposed decision: %s", job["id"], err,
+                        extra={"event": "links_failed", "job": job["id"], "reason": str(err)})

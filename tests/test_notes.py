@@ -15,7 +15,8 @@ from dispatcher.notes.decisions import link_decisions, parse_decision
 from dispatcher.notes.hook import check
 from dispatcher.notes.index import Hit, Index, fused, recall_cutoff, search_query
 from dispatcher.notes.inference import Inference, infer, named, words
-from dispatcher.notes.memory import Item
+from dispatcher.notes.links import cite, link, relate
+from dispatcher.notes.memory import RELATED_END, RELATED_START, Item, link_ids
 from dispatcher.notes.repo import Notes, project_folder
 from dispatcher.privacy.gateway import PrivacyGateway
 from fake_embedder import FakeEmbedder
@@ -323,6 +324,88 @@ def test_rankings_are_fused_by_reciprocal_rank():
     assert fused() == []
 
 
+# Links between notes
+
+def test_links_resolve_to_note_ids():
+    targets = ["../decisions/0001-x.md", "0002-y.md#some-heading", "../conversations/2026-12-05.md#^e0905",
+               "https://example.com/a.md", "mailto:a@b", "../../../outside.md", "picture.png", "/abs.md", "../state.md",
+               "0003-self.md", "../decisions/0001-x.md"]
+    assert link_ids("homelab/decisions/0003-self.md", targets) == (
+        "homelab/decisions/0001-x", "homelab/decisions/0002-y", "homelab/conversations/2026-12-05#e0905", "homelab/state")
+
+
+def test_a_note_s_links_are_indexed_both_ways_and_its_related_block_isn_t_its_text(store, index):
+    root = Path(store.root)
+    write(root, "homelab/decisions/0004-move.md", decision("homelab", "Move the backups",
+          body="Because of [decision 0001](0001-nightly-backups.md).\n\n" + RELATED_START +
+               "\n## Related\n\n- [Zigbee](0003-zigbee-channel.md) (decision, 2026-12-04)\n- [Gone](0099-gone.md)\n" + RELATED_END))
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 1, "homelab", "move them?", "Yes.", "", proposed="0004-move.md")
+    move = index.get("homelab/decisions/0004-move")
+    assert "Zigbee" not in move.body and move.body.startswith("Because of")
+    out, back = index.links("homelab/decisions/0004-move")
+    assert [i.id for i in out] == ["homelab/decisions/0001-nightly-backups", "homelab/decisions/0003-zigbee-channel"]
+    assert [i.id for i in back] == ["homelab/conversations/2026-12-15#e0900"]  # the log's "Proposed [decision 0004]"
+    assert index.links("homelab/decisions/0099-gone") == ([], [])  # a link to a note that isn't there isn't one
+    assert index.find("zigbee", kinds=["decision"])[0].id == "homelab/decisions/0003-zigbee-channel"
+    assert "homelab/decisions/0004-move" not in {i.id for i in index.find("zigbee")}  # not by its related block
+
+
+def test_related_notes_are_by_meaning_apart_from_itself_and_its_links(meaning):
+    root = meaning.root
+    write(root, "garden/decisions/0003-fish.md", decision("garden", "Fish lamp timer", body="The lights go on at nine."))
+    assert [n.id for n, _ in meaning.index.related("garden/decisions/0003-fish")] == ["sessions/2026-12-13-0900-aquarium"]
+    write(root, "garden/decisions/0003-fish.md", decision("garden", "Fish lamp timer",
+          body="As in [the session](../../sessions/2026-12-13-0900-aquarium.md)."))
+    assert meaning.index.related("garden/decisions/0003-fish") == []  # linked already
+    assert meaning.index.related("garden/decisions/0099-none") == []
+
+
+def test_link_adds_to_the_related_block_once(store, index):
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 1, "homelab", "which zigbee channel", "25.", "")
+    assert link(store, index, "homelab/decisions/0003-zigbee-channel", "homelab/conversations/2026-12-15#e0900", "where it was asked")
+    assert link(store, index, "homelab/decisions/0003-zigbee-channel", "homelab/state")
+    assert not link(store, index, "homelab/decisions/0003-zigbee-channel", "homelab/state", "again")
+    text = (Path(store.root) / "homelab/decisions/0003-zigbee-channel.md").read_text()
+    assert text.endswith("Away from the wifi.\n\n" + RELATED_START + "\n## Related\n\n"
+                         "- [which zigbee channel](../conversations/2026-12-15.md#^e0900) (conversation, 2026-12-15): where it was asked\n"
+                         "- [Homelab: where it stands](../state.md) (where the project stands, " +
+                         index.get("homelab/state").at + ")\n" + RELATED_END)
+    assert [i.id for i in index.links("homelab/decisions/0003-zigbee-channel")[0]] == [
+        "homelab/conversations/2026-12-15#e0900", "homelab/state"]
+    assert store.decisions("homelab")  # still reads as decisions
+
+
+@pytest.mark.parametrize("source, target, error", [
+    ("homelab/conversations/2026-12-15#e0900", "homelab/state", "isn't written to"),
+    ("homelab/decisions/0099-none", "homelab/state", "no note homelab/decisions/0099-none"),
+    ("homelab/state", "homelab/decisions/0099-none", "no note homelab/decisions/0099-none"),
+    ("homelab/state", "homelab/state", "can't link to itself")
+])
+def test_link_refuses_what_it_can_t_do(store, index, source, target, error):
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 1, "homelab", "q", "a", "")
+    with pytest.raises(NotesError, match=error):
+        link(store, index, source, target)
+
+
+def test_relate_writes_a_new_note_s_related_block_once(meaning):
+    write(meaning.root, "garden/decisions/0003-fish.md", decision("garden", "Fish lamp timer", body="Lights at nine."))
+    assert relate(meaning.index.notes, meaning.index, "garden/decisions/0003-fish") == 1
+    text = (meaning.root / "garden/decisions/0003-fish.md").read_text()
+    assert "- [Aquarium lamp](../../sessions/2026-12-13-0900-aquarium.md) (work session, 2026-12-13)" in text
+    assert relate(meaning.index.notes, meaning.index, "garden/decisions/0003-fish") == 0  # now linked, so not related
+
+
+def test_cite_says_where_a_decision_came_from_before_its_related_block(store, index):
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 1, "homelab", "which channel", "25.", "")
+    link(store, index, "homelab/decisions/0003-zigbee-channel", "homelab/state")
+    cite(store, "homelab/decisions/0003-zigbee-channel", "homelab/conversations/2026-12-15#e0900")
+    cite(store, "homelab/decisions/0003-zigbee-channel", "homelab/conversations/2026-12-15#e0900")
+    text = (Path(store.root) / "homelab/decisions/0003-zigbee-channel.md").read_text()
+    assert text.count("Proposed in") == 1
+    assert "Away from the wifi.\n\nProposed in [the conversation](../conversations/2026-12-15.md#^e0900).\n\n" + RELATED_START in text
+    assert "homelab/conversations/2026-12-15#e0900" in {i.id for i in index.links("homelab/decisions/0003-zigbee-channel")[0]}
+
+
 # Checking for real names
 
 @pytest.fixture
@@ -374,9 +457,10 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
     log(at(9, 40), 31, None, "back to curves", "Sure.", "")
     gone = log(at(9, 50), 36, "renamed", "still there?", "Yes.", "")
     later = log(datetime(2026, 12, 6, 0, 1), 31, None, "one more", "Fine.", "")
-    assert (first, project, gone, later) == ("conversations/2026-12-05.md", "homelab/conversations/2026-12-05.md",
-                                             "conversations/2026-12-05.md", "conversations/2026-12-06.md")
-    assert (tmp_path / "notes" / first).read_text() == """\
+    # Each is given as the exchange's id: where it went, and its anchor there
+    assert (first, project, gone, later) == ("conversations/2026-12-05#e0905", "homelab/conversations/2026-12-05#e0930",
+                                             "conversations/2026-12-05#e0950", "conversations/2026-12-06#e0001")
+    assert (tmp_path / "notes" / "conversations" / "2026-12-05.md").read_text() == """\
 # Conversations, Saturday 5 December 2026
 
 ## 09:05 · conversation 31
@@ -405,7 +489,7 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
 **You:** still there? ^e0950
 
 **Claude:** Yes."""
-    assert (tmp_path / "notes" / project).read_text() == """\
+    assert (tmp_path / "notes" / "homelab" / "conversations" / "2026-12-05.md").read_text() == """\
 # Homelab conversations, Saturday 5 December 2026
 
 ## 09:30 · conversation 35
@@ -422,7 +506,7 @@ Proposed [decision 0003](../decisions/0003-move-backups.md), for review.
 **You, 09:31:** when ^e0931
 
 **Claude:** Tonight."""
-    assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n\n**You:** one more ^e0001\n")
+    assert (tmp_path / "notes" / "conversations" / "2026-12-06.md").read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n\n**You:** one more ^e0001\n")
     assert store.projects() == ["garden", "homelab"]  # the log folders aren't projects
 
 
@@ -481,7 +565,8 @@ def test_the_logs_are_read_back_as_exchanges(store):
     write_local_exchange(store, at(6, 8, 0), None, "diagnose yourself", "I'm fine.", False)
     assert read_exchanges(store, date(2026, 12, 5)) == [
         Exchange(at(5, 9, 0), "homelab", "should backups move", "Claude", "Yes, to <HOST-1>.",
-                 "## Why\n\nIt has room.\n\n> quoted", "homelab/conversations/2026-12-05", "e0900"),
+                 "## Why\n\nIt has room.\n\n> quoted", "homelab/conversations/2026-12-05", "e0900",
+                 ("../decisions/0004-move.md",)),
         Exchange(at(5, 9, 1), "homelab", "when", "Claude", "Tonight.", "", "homelab/conversations/2026-12-05", "e0901"),
         Exchange(at(6, 8, 0), None, "diagnose yourself", "Local model", "I'm fine.", "", "conversations/2026-12-06", "e0800")
     ]

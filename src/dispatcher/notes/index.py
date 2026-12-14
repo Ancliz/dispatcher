@@ -20,7 +20,7 @@ from dispatcher.notes.repo import Notes
 log = logging.getLogger("dispatcher.notes")
 
 # Part of the signature, so an index built by an older version is rebuilt
-SCHEMA_VERSION = "memory-1"
+SCHEMA_VERSION = "memory-2"
 
 INDEX_SCHEMA = """
 CREATE VIRTUAL TABLE memory USING fts5(
@@ -28,6 +28,7 @@ CREATE VIRTUAL TABLE memory USING fts5(
     tokenize = 'unicode61'
 );
 CREATE TABLE vectors (id TEXT PRIMARY KEY, vec BLOB NOT NULL);
+CREATE TABLE links (source TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY (source, target));
 CREATE TABLE built (signature TEXT NOT NULL)
 """
 
@@ -161,6 +162,10 @@ class Index:
             if vectors:
                 db.executemany("INSERT OR REPLACE INTO vectors (id, vec) VALUES (?, ?)",
                                [(i.id, v) for i, v in zip(everything, vectors)])
+            # Only links to notes there are: a link to a deleted note, or to a day's log as a whole, isn't one
+            ids = {i.id for i in everything}
+            db.executemany("INSERT OR IGNORE INTO links (source, target) VALUES (?, ?)",
+                           [(i.id, target) for i in everything for target in i.links if target in ids])
             db.execute("INSERT INTO built (signature) VALUES (?)", [signature])
             db.commit()
         finally:
@@ -263,12 +268,14 @@ class Index:
         ranked = sorted((i for i in range(len(ids)) if scores[i] >= MEANING_FLOOR), key=lambda i: -float(scores[i]))
         return [ids[i] for i in ranked[:CANDIDATES]]
 
-    def recall(self, text: str, project: str | None = None, before: str | None = None, limit: int = 2) -> list[tuple[Item, float]]:
+    def recall(self, text: str, project: str | None = None, before: str | None = None, limit: int = 2,
+               exclude: Sequence[str] = (), event: str = "memory_recalled") -> list[tuple[Item, float]]:
         """The notes `text` most clearly refers to, by meaning, with how similar each is, best first: at
         least RECALL_FLOOR, never a superseded decision or an exchange with a short answer, and only
         exchanges logged before `before` (an ISO time, so the conversation going on now, which the
-        model already has, is left out). Only in `project` if given. None without an embedding model:
-        words alone are too loose to offer a note unasked. `text` should be redacted."""
+        model already has, is left out). Only in `project` if given, and never the notes in `exclude`.
+        None without an embedding model: words alone are too loose to offer a note unasked. `text`
+        should be redacted. Logged as `event`."""
         if self.embedder is None or not text.strip():
             return []
         where = ["NOT (m.kind = 'decision' AND m.status = 'superseded')",
@@ -280,6 +287,9 @@ class Index:
         if project is not None:
             where.append("m.project = ?")
             given.append(project)
+        if exclude:
+            where.append(f"m.id NOT IN ({', '.join('?' for _ in exclude)})")
+            given += list(exclude)
         db = self.connect()
         try:
             if self.embedding_failed:
@@ -303,9 +313,29 @@ class Index:
             db.close()
         by_id = {rows[i][0]: float(scores[i]) for i in ranked}
         # The best score, offered or not, for tuning RECALL_FLOOR from the logs
-        log.info("recalled %d note(s)", len(found), extra={"event": "memory_recalled", "project": project, "hits": len(found),
+        log.info("recalled %d note(s)", len(found), extra={"event": event, "project": project, "hits": len(found),
                                                           "best": round(float(scores.max()), 3)})
         return [(i, by_id[i.id]) for i in found]
+
+    def related(self, id: str, limit: int = 3) -> list[tuple[Item, float]]:
+        """The notes most like the note `id` in meaning, by recall's rules, apart from itself and those
+        it links to or that link to it; none if there's no such note."""
+        note = self.get(id)
+        if note is None:
+            return []
+        out, back = self.links(id)
+        return self.recall(note_text(note), exclude=[id, *(i.id for i in out), *(i.id for i in back)], limit=limit,
+                           event="memory_related")
+
+    def links(self, id: str) -> tuple[list[Item], list[Item]]:
+        """The notes the note `id` links to, and those that link to it, each in id order."""
+        db = self.connect()
+        try:
+            out = self.fetch(db, [r[0] for r in db.execute("SELECT target FROM links WHERE source = ? ORDER BY target", [id])])
+            back = self.fetch(db, [r[0] for r in db.execute("SELECT source FROM links WHERE target = ? ORDER BY source", [id])])
+        finally:
+            db.close()
+        return out, back
 
     def fetch(self, db: sqlite3.Connection, ids: list[str]) -> list[Item]:
         """The notes with these ids, in this order."""

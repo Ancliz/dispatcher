@@ -148,6 +148,41 @@ short and current: what's settled lives in the notes, and an old transcript come
 exchange the request clearly refers to (see [Recall](#recall)). The commit hook checks session notes like
 any other note.
 
+## Links
+
+Notes link to each other with standard Markdown links, relative to their file, so they work in Obsidian
+and on any Markdown viewer. One exchange is linked by its anchor: `../conversations/2026-12-05.md#^e0905`.
+The dispatcher writes the links it's sure of when it writes a note:
+
+- A decision proposed by an answer ends in "Proposed in [the conversation](...)", linking the exchange,
+  and the day's log links back to the decision, as it always has.
+- A Claude Code session note links each of its turns' exchanges under `## Conversation`, and a decision
+  the session proposed ends in "Proposed in [the work session](...)".
+- A new decision or session note gets a related block at its end: the notes most like it in meaning,
+  by recall's rules, up to 3:
+
+  ```markdown
+  <!-- related: links added by the dispatcher; edit outside these lines -->
+  ## Related
+
+  - [Run a cable to the garage node](0002-cable-to-garage-node.md) (decision, 2026-12-04)
+  <!-- /related -->
+  ```
+
+  It's written once, when the note is, and never rewritten, so the notes don't change by themselves
+  under review. A model's link (`link_memory`, for Claude Code, coming with the memory server) is added
+  to the block, with why. What's in the block is kept out of the note's text for search, so other
+  notes' titles don't change what it's found by, but its links count.
+
+Only decisions, session notes and states are written to; a day's log is only ever added to, so an
+exchange is linked to but never from. Every link is in the index both ways, so `read_memory` shows a
+note's links, what links to it, and the notes like it in meaning, worked out when it's read and so
+always current. A link to a note that isn't there is left out.
+
+An exchange logged before anchors were added has no block id in its log, so a link to it (`#^n3`, its
+place in the log) is followed by the index and `read_memory`, but Obsidian opens the day's log at the
+top rather than at the exchange. Old logs aren't rewritten to add the ids.
+
 ## Recall
 
 Before a question is answered, the notes it clearly refers to are found by meaning and given with it,

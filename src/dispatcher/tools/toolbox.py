@@ -178,8 +178,9 @@ class Toolbox:
                   "kind": {"type": "string", "description": "Only decision, conversation, session or state notes"},
                   "since": {"type": "string", "description": "Only notes from this date, as 2026-12-15"},
                   "until": {"type": "string", "description": "Only notes up to this date, as 2026-12-15"}}),
-            Tool("read_memory", "Read one note in full by the id search_memory gave, or everything asked and answered "
-                 "on one day, given as 2026-12-15.", self.read_memory,
+            Tool("read_memory", "Read one note in full by the id search_memory gave, with the ids of the notes it links "
+                 "to, that link to it, and that are like it, to read next; or everything asked and answered on one "
+                 "day, given as 2026-12-15.", self.read_memory,
                  {"id": {"type": "string", "description": "A note's id, or a date"}}, ("id",)),
             Tool("list_jobs", "List the jobs that are queued, held, running or recently finished, newest first, "
                  "with each one's number, kind, model, how long ago, project, what was asked and the answer.", self.list_jobs),
@@ -292,7 +293,17 @@ class Toolbox:
             raise ToolError(str(err)) from None
         if note is None:
             raise ToolError(f"there's no note {id}; search_memory gives the ids")
-        return described(note, note.body)
+        try:
+            out, back = self.index.links(note.id)
+            related = [n for n, _ in self.index.related(note.id)]
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        lines = [described(note, note.body)]
+        for label, notes in (("Links to", out), ("Linked from", back), ("Related", related)):
+            if notes:
+                lines.append(f"{label}:")
+                lines += [f"  - {n.id}: {short(n.title, 100)}" for n in notes]
+        return "\n".join(lines)
 
     async def list_jobs(self, given: dict[str, Any]) -> str:
         now = datetime.now().astimezone()

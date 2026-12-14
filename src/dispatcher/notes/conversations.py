@@ -26,6 +26,8 @@ LOCAL = "Local model"
 QUESTION = re.compile(r"^\*\*You(?:, (\d\d:\d\d))?:\*\* (.*?)(?: \^([A-Za-z0-9-]+))?$")
 ANSWER = re.compile(rf"^\*\*({CLAUDE}|{LOCAL}):\*\* (.*)$")
 FILE_DATE = re.compile(r"^(\d{4}-\d\d-\d\d)\.md$")
+# A Markdown link's target: [text](target)
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,9 @@ class Exchange:
     full: str
     log: str = ""
     anchor: str = ""
+    # Link targets (Markdown hrefs, relative to the log) in the full answer and the lines after it, such
+    # as the decision it proposed
+    links: tuple[str, ...] = ()
 
     @property
     def id(self) -> str:
@@ -68,11 +73,12 @@ def anchor_for(text: str, when: datetime) -> str:
 
 
 def add(notes: Notes, when: datetime, project: str | None, heading: str, carries_on: bool, question: str, who: str,
-        say: str, answer: str, proposed: str | None = None) -> tuple[str, str | None]:
+        say: str, answer: str, proposed: str | None = None) -> tuple[str, str | None, str]:
     """Add an exchange to the day's log, under a new heading unless `carries_on` and the log's last
     heading is `heading`. The question ends in the exchange's anchor (anchor_for()). Returns the log's
-    path, relative to the notes repo, and the project it went in. A question whose project has gone
-    goes in the log for no project. Raises NotesError."""
+    path, relative to the notes repo, the project it went in, and the exchange's id
+    (homelab/conversations/2026-12-05#e0905). A question whose project has gone goes in the log for no
+    project. Raises NotesError."""
     if not notes.exists():
         raise NotesError(f"there's no notes repo at {notes.root}")
     if project is not None and project not in notes.projects():
@@ -108,33 +114,33 @@ def add(notes: Notes, when: datetime, project: str | None, heading: str, carries
             f.write(text + "\n\n" + "\n\n".join(parts))
     except OSError as err:
         raise NotesError(f"cannot write {relative}: {err.strerror}") from None
-    return relative, project
+    return relative, project, f"{relative.removesuffix('.md')}#{anchor}"
 
 
 def write_exchange(notes: Notes, when: datetime, thread: int, project: str | None, question: str, say: str,
                    answer: str, proposed: str | None = None) -> str:
-    """Add a question and Claude's answer to the day's conversation log, and return the log's path,
-    relative to the notes repo. Exchanges in the same thread go under one heading, while it's the log's
+    """Add a question and Claude's answer to the day's conversation log, and return the exchange's id
+    (homelab/conversations/2026-12-05#e0905), which is also where to link to it. Exchanges in the same thread go under one heading, while it's the log's
     last conversation. All the text must be redacted; `say` is the spoken line and `answer` the full
     answer, which is folded away unless it adds to the spoken line. `proposed` is the file name of a
     decision the answer proposed in its project. Raises NotesError."""
-    relative, project = add(notes, when, project, f"conversation {thread}", True, question, CLAUDE, say, answer,
-                            proposed)
+    relative, project, id = add(notes, when, project, f"conversation {thread}", True, question, CLAUDE, say, answer,
+                                proposed)
     log.info("added an exchange to %s", relative,
              extra={"event": "conversation_logged", "file": relative, "conversation": thread, "project": project})
-    return relative
+    return id
 
 
 def write_local_exchange(notes: Notes, when: datetime, project: str | None, question: str, reply: str,
                          carries_on: bool) -> str:
     """Add a question the local language model answered itself, and its reply, to the day's
-    conversation log, and return the log's path. With `carries_on` (a later turn of the same
+    conversation log, and return the exchange's id. With `carries_on` (a later turn of the same
     conversation in Home Assistant) it goes under the last local conversation's heading, while that's
     the log's last; otherwise under a new one. The text must be redacted. Raises NotesError."""
-    relative, project = add(notes, when, project, LOCAL_HEADING, carries_on, question, LOCAL, reply, "")
+    relative, project, id = add(notes, when, project, LOCAL_HEADING, carries_on, question, LOCAL, reply, "")
     log.info("added the local model's exchange to %s", relative,
              extra={"event": "local_conversation_logged", "file": relative, "project": project})
-    return relative
+    return id
 
 
 def parse(text: str, day: date, project: str | None, log_path: str = "") -> list[Exchange]:
@@ -144,15 +150,18 @@ def parse(text: str, day: date, project: str | None, log_path: str = "") -> list
     at = "00:00"
     question: tuple[str, str, str] | None = None  # (time, question, anchor), waiting for its answer
     answer: tuple[str, str, list[str]] | None = None  # (who, said, the full answer's lines)
+    after: list[str] = []  # lines after the answer, before the next question, such as a proposed decision
 
     def finish() -> None:
-        nonlocal question, answer
+        nonlocal question, answer, after
         if question and answer:
             hour, minute = (int(n) for n in question[0].split(":"))
+            full = "\n".join(answer[2]).strip()
             found.append(Exchange(datetime(day.year, day.month, day.day, hour, minute), project, question[1],
-                                  answer[0], answer[1], "\n".join(answer[2]).strip(), log_path,
-                                  question[2] or f"n{len(found) + 1}"))
+                                  answer[0], answer[1], full, log_path, question[2] or f"n{len(found) + 1}",
+                                  tuple(LINK.findall("\n".join([full, *after])))))
         question = answer = None
+        after = []
 
     for line in text.splitlines():
         if heading := HEADING.match(line):
@@ -165,6 +174,8 @@ def parse(text: str, day: date, project: str | None, log_path: str = "") -> list
             answer = (said.group(1), said.group(2), [])
         elif answer and line.startswith(">") and not line.startswith("> [!quote]"):
             answer[2].append(line[2:] if line.startswith("> ") else line[1:])
+        elif answer and line.strip():
+            after.append(line)
     finish()
     return found
 

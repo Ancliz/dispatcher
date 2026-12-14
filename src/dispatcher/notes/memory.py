@@ -6,22 +6,32 @@ An item's id is where it is in the notes repo, without .md, so it's also a link 
     homelab/state                                  a project's state.md
     homelab/decisions/0003-move-backups            a decision
     homelab/sessions/2026-12-14-1030-slow-backups  a session note (sessions/... in no project)
-    homelab/conversations/2026-12-05#e0905         one exchange in a day's log (conversations/... in none)"""
+    homelab/conversations/2026-12-05#e0905         one exchange in a day's log (conversations/... in none)
 
-import logging, os, re
+Notes link to each other with standard Markdown links, relative to their file, and to one exchange
+with its Obsidian block anchor: [the answer](../conversations/2026-12-05.md#^e0905). A decision or
+session note may end in a related block, between RELATED_START and RELATED_END, of links the dispatcher
+or a model added; it's kept out of the note's text, so other notes' titles don't change what it's
+found by, but its links count."""
+
+import logging, os, posixpath, re
 from dataclasses import dataclass
 from datetime import date, datetime
 
 import yaml
 
 from dispatcher.notes import NotesError
-from dispatcher.notes.conversations import read_exchanges
+from dispatcher.notes.conversations import LINK, read_exchanges
 from dispatcher.notes.decisions import FRONTMATTER
 from dispatcher.notes.repo import SESSION_NAME, SESSIONS, Notes, title
 
 log = logging.getLogger("dispatcher.notes")
 
 KINDS = ("state", "decision", "session", "exchange")
+
+RELATED_START = "<!-- related: links added by the dispatcher; edit outside these lines -->"
+RELATED_END = "<!-- /related -->"
+RELATED_BLOCK = re.compile(rf"\n*{re.escape(RELATED_START)}.*?{re.escape(RELATED_END)}\n*", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -36,6 +46,37 @@ class Item:
     title: str
     body: str
     status: str = ""
+    links: tuple[str, ...] = ()  # the ids of the notes it links to, as written; some may not exist
+
+
+def without_related(text: str) -> str:
+    """`text` without its related block."""
+    return RELATED_BLOCK.sub("\n\n", text).strip()
+
+
+def link_ids(file: str, targets: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    """The note ids that links in the note at `file` (relative to the repo) point at: other notes in
+    the repo, by path, without .md, and an exchange by its block anchor (#^e0905 becomes #e0905). Links
+    out of the repo, to the web or to anything but a note are left out."""
+    found: list[str] = []
+    folder = posixpath.dirname(file)
+    for target in targets:
+        if re.match(r"[a-z][a-z0-9+.-]*:", target, re.IGNORECASE) or target.startswith("/"):
+            continue  # http:, mailto:, obsidian: and absolute paths
+        path, _, anchor = target.partition("#")
+        if not path.endswith(".md"):
+            continue
+        resolved = posixpath.normpath(posixpath.join(folder, path)).removesuffix(".md")
+        if resolved.startswith(".."):
+            continue
+        id = f"{resolved}#{anchor[1:]}" if anchor.startswith("^") else resolved
+        if id not in found and id != file.removesuffix(".md"):
+            found.append(id)
+    return tuple(found)
+
+
+def links_in(file: str, text: str) -> tuple[str, ...]:
+    return link_ids(file, LINK.findall(text))
 
 
 def heading(text: str) -> str:
@@ -62,7 +103,8 @@ def session(where: str, name: str, text: str, project: str | None) -> Item:
             pass
     stamp = datetime.strptime(name[:15], "%Y-%m-%d-%H%M")
     return Item("session", f"{where}/{name.removesuffix('.md')}", project, stamp.isoformat(timespec="minutes"),
-                heading(body) or name.removesuffix(".md"), without_heading(body))
+                heading(body) or name.removesuffix(".md"), without_heading(without_related(body)),
+                links=links_in(f"{where}/{name}", body))
 
 
 def sessions(notes: Notes, project: str | None) -> list[Item]:
@@ -92,12 +134,15 @@ def items(notes: Notes) -> list[Item]:
         if state:
             changed = date.fromtimestamp(os.stat(os.path.join(notes.root, project, "state.md")).st_mtime)
             found.append(Item("state", f"{project}/state", project, changed.isoformat(),
-                              heading(state) or f"{title(project)}: where it stands", without_heading(state)))
+                              heading(state) or f"{title(project)}: where it stands", without_heading(without_related(state)),
+                              links=links_in(f"{project}/state.md", state)))
         found += [Item("decision", f"{project}/decisions/{d.name.removesuffix('.md')}", project, d.decided.isoformat(),
-                       d.title, without_heading(d.body), d.status) for d in notes.decisions(project)]
+                       d.title, without_heading(without_related(d.body)), d.status,
+                       links_in(f"{project}/decisions/{d.name}", d.body)) for d in notes.decisions(project)]
         found += sessions(notes, project)
     found += sessions(notes, None)
     for e in read_exchanges(notes, date.min):
         body = e.said if not e.full else f"{e.said}\n\n{e.full}"
-        found.append(Item("exchange", e.id, e.project, e.when.isoformat(timespec="minutes"), e.question, body, e.who))
+        found.append(Item("exchange", e.id, e.project, e.when.isoformat(timespec="minutes"), e.question, body, e.who,
+                          link_ids(f"{e.log}.md", e.links)))
     return found
