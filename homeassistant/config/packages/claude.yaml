@@ -74,25 +74,19 @@ script:
   ask_claude:
     alias: Ask Claude
     description: >-
-      Passes the user's request to Claude, a more capable assistant outside the house, which
-      answers everything that isn't about the house: questions about the world, facts, advice,
-      jokes, stories, plans, anything technical, work on projects, and follow-ups to Claude's answers.
-      Use it even when you know the answer. Claude's answer is spoken separately, straight after
-      your reply for a quick request and later for one that needs thought, so don't answer
-      yourself: say only what this returns. Not for devices, music, timers, lists or the time, nor
-      for what's in the notes, what's being worked on, or where answers go: list_projects,
-      read_project, search_decisions, list_jobs, cancel_job, where_answers_go and send_answers_to do those.
+      Passes what the user said to Claude, who answers everything not about the house, even when you
+      know the answer. Claude's answer is spoken separately, so say only what this returns.
     icon: mdi:robot
     mode: parallel
     fields:
       request:
-        description: Exactly what the user said, word for word. Don't rephrase, summarise or add to it.
+        description: Exactly what the user said, word for word.
         required: true
         selector:
           text:
             multiline: true
       think:
-        description: True for a hard question that needs careful thought or planning, which is slower. Otherwise false.
+        description: True for a hard question that needs careful thought or planning; otherwise false.
         selector:
           boolean:
     sequence:
@@ -110,9 +104,8 @@ script:
   claude_create_project:
     alias: Claude, create a project
     description: >-
-      Creates a new project in Claude's notes: a folder in Claude's memory for one topic, which
-      Claude's questions then go in. Call it whenever the user asks to create, make or start a
-      project, with the name they gave. Nothing else can create one. Say only what this returns.
+      Creates a project, a folder in the shared memory for one topic. Call it whenever the user asks
+      to create or start a project, and say only what it returns.
     icon: mdi:notebook-plus-outline
     mode: parallel
     fields:
@@ -136,14 +129,13 @@ script:
   claude_pick_project:
     alias: Claude, pick a project
     description: >-
-      Answers Claude's dispatcher when it has just asked which project the user's question is about.
-      Call it only then, with the project the user named, or "no project" if they said neither. Tell
-      the user what this returns.
+      Call it only when the dispatcher has just asked which project a question is about, with the
+      project the user named or "no project". Say what it returns.
     icon: mdi:notebook-check-outline
     mode: parallel
     fields:
       project:
-        description: The project the user named, exactly as the dispatcher listed it, or "no project".
+        description: The project as the dispatcher listed it, or "no project".
         required: true
         selector:
           text:
@@ -161,8 +153,8 @@ script:
   claude_answer:
     alias: Claude's last answer
     description: >-
-      Gets the last answer Claude gave, to repeat it when the user asks what Claude said. Never
-      call it after ask_claude: Claude's new answer is spoken by itself when it's ready.
+      Repeats Claude's last answer when the user asks what Claude said. Never call it after
+      ask_claude.
     icon: mdi:robot
     mode: parallel
     sequence:
@@ -179,8 +171,7 @@ script:
   list_projects:
     alias: Projects
     description: >-
-      Lists the projects in the notes, the household's shared memory, and which one new questions go
-      in. Call it when the user asks what projects there are, or which one is in use.
+      Lists the shared memory's projects, and which one new questions go in.
     icon: mdi:notebook-multiple
     mode: parallel
     sequence:
@@ -196,8 +187,7 @@ script:
   read_project:
     alias: Read a project
     description: >-
-      Reads one of the notes projects: where it stands now and what has been decided in it.
-      Call it when the user asks how a project is going, what's next in it, or what it's up to.
+      Reads how a project stands, what's next in it and what was decided.
     icon: mdi:notebook-outline
     mode: parallel
     fields:
@@ -221,8 +211,7 @@ script:
   search_decisions:
     alias: Search a project's decisions
     description: >-
-      Finds the decisions in one of the notes projects that match some words, in full. Call it
-      when the user asks what was decided about something in a project.
+      Finds what was decided about something in a project.
     icon: mdi:text-search
     mode: parallel
     fields:
@@ -232,7 +221,7 @@ script:
         selector:
           text:
       query:
-        description: What the user wants to know was decided about, in a few words.
+        description: What was decided about, in a few words.
         required: true
         selector:
           text:
@@ -252,18 +241,17 @@ script:
   search_conversations:
     alias: Search earlier conversations
     description: >-
-      Finds what was asked and answered before, in the last month: the exchanges that match some
-      words, or the latest. Call it when the user asks what they asked or were told earlier, or
-      refers back to an earlier conversation.
+      Finds earlier questions and answers from the last month that match some words, or the latest.
+      Call it when the user refers back to something said before.
     icon: mdi:history
     mode: parallel
     fields:
       query:
-        description: What the earlier conversation was about, in a few words. Leave it out for the latest.
+        description: What it was about, in a few words, with other words for the same thing. Leave it out for the latest.
         selector:
           text:
       project:
-        description: Only this notes project, as the user said it. Leave it out for all.
+        description: Only this project. Leave it out for all.
         selector:
           text:
     sequence:
@@ -281,9 +269,9 @@ script:
   list_jobs:
     alias: Jobs
     description: >-
-      Lists the jobs that are waiting, running or recently finished: questions handed on to bigger
-      models or agents, each with its number, the model doing it, what was asked and the answer. Call
-      it when the user asks what's being worked on, or to find a job's number before cancelling it.
+      Lists the questions and tasks handed on to Claude or agents that are waiting, running or
+      recently finished, with their numbers. Call it for what's being worked on, or before
+      cancel_job.
     icon: mdi:format-list-checks
     mode: parallel
     sequence:
@@ -299,15 +287,13 @@ script:
   cancel_job:
     alias: Cancel a job
     description: >-
-      Cancels a job by its number. Call list_jobs first to find which job the
-      user means, such as "the Opus one" or "the one about backups". Only when the user asks to
-      cancel or stop one. Nothing is cancelled until the user says yes to the satellite's own
-      question, which you won't hear, so say only what this returns.
+      Cancels a job by its number from list_jobs, only when the user asks. The satellite asks the
+      user to confirm, so say only what this returns.
     icon: mdi:cancel
     mode: parallel
     fields:
       job:
-        description: The job's number, from list_jobs.
+        description: The job's number.
         required: true
         selector:
           number:
@@ -344,8 +330,7 @@ script:
   send_answers_to:
     alias: Send answers somewhere
     description: >-
-      Sends answers to one speaker, room or phone from now on, or "Follow me" to have them follow
-      whoever spoke last. Only when the user asks to change where answers go.
+      Sends answers to one speaker, room or phone, or "Follow me". Only when the user asks.
     icon: mdi:speaker-multiple
     mode: parallel
     fields:
@@ -371,9 +356,7 @@ script:
   whats_down:
     alias: What's down
     description: >-
-      Checks whether anything in the house's computers and network is down or wrong: services not
-      answering, machines or containers that stopped, nearly full disks, and the NAS's disks. Call it
-      when the user asks if anything is down, broken or wrong.
+      Checks whether anything on the house's computers or network is down, stopped or nearly full.
     icon: mdi:alert-circle-outline
     mode: parallel
     sequence:
@@ -389,13 +372,12 @@ script:
   recent_restarts:
     alias: Recent restarts
     description: >-
-      Lists the machines that booted and the containers that started recently, with when. Call it when
-      the user asks what restarted, or when something restarted, before looking at its logs.
+      Lists the machines and containers that booted or started recently, with when.
     icon: mdi:restart
     mode: parallel
     fields:
       hours:
-        description: How many hours back to look, 1 to 72. Leave it out for the last day.
+        description: Hours back, 1 to 72. Leave it out for the last day.
         selector:
           number:
             mode: box
@@ -416,8 +398,7 @@ script:
   host_status:
     alias: Machine status
     description: >-
-      Says how one machine is doing: what it runs, how long it's been up, load, memory, disks and
-      temperatures. Call it when the user asks about one machine, or the NAS.
+      Says how one machine or the NAS is doing: uptime, load, memory, disks and temperatures.
     icon: mdi:server
     mode: parallel
     fields:
@@ -440,8 +421,7 @@ script:
   network_status:
     alias: Network status
     description: >-
-      Says how the home network is doing: the router, internet traffic now and in the last day, Wi-Fi
-      devices, DHCP leases and DNS. Call it when the user asks about the network, Wi-Fi or internet.
+      Says how the home network, Wi-Fi and internet are doing.
     icon: mdi:lan
     mode: parallel
     sequence:
@@ -457,17 +437,16 @@ script:
   log_errors:
     alias: Errors in the logs
     description: >-
-      Counts the error lines in the logs by machine and service, with the latest few. Call it when the
-      user asks about errors, or what's going wrong, on the machines.
+      Counts recent error lines in the logs by machine and service, with the latest few.
     icon: mdi:text-box-remove-outline
     mode: parallel
     fields:
       host:
-        description: The machine's name.
+        description: The machine's name. Leave it out for all.
         selector:
           text:
       hours:
-        description: How many hours back to look, 1 to 72. Leave it out for the last hour.
+        description: Hours back, 1 to 72. Leave it out for the last hour.
         selector:
           number:
             mode: box
@@ -488,30 +467,30 @@ script:
   search_logs:
     alias: Search the logs
     description: >-
-      Reads log lines, newest first, from a machine or service, optionally only those with some words or
-      only errors, looking back from now or from a time. Call it to find out why something happened,
-      such as why a machine or container restarted, using the time recent_restarts gave.
+      Reads recent log lines from a machine or service, optionally with some words or only errors,
+      back from now or a time. Use it to find why something happened, with the time recent_restarts
+      gave.
     icon: mdi:text-search
     mode: parallel
     fields:
       host:
-        description: The machine's name Leave it out for every machine.
+        description: The machine's name. Leave it out for all.
         selector:
           text:
       service:
-        description: A container, unit or program, such as llama-server or dnsmasq. Leave it out for all.
+        description: A container, unit or program, such as dnsmasq. Leave it out for all.
         selector:
           text:
       contains:
-        description: Words the lines must have. Leave it out for any.
+        description: Words the lines must have.
         selector:
           text:
       errors_only:
-        description: True for only error lines.
+        description: True for error lines only.
         selector:
           boolean:
       hours:
-        description: How many hours back to look, 1 to 72. Leave it out for the last hour.
+        description: Hours back, 1 to 72. Leave it out for the last hour.
         selector:
           number:
             mode: box
