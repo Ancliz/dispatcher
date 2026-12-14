@@ -1,24 +1,24 @@
 """The notes repo: reading, searching, writing, briefing and checking it. Every name here is made up."""
 
-import logging, os, re
+import logging, os
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-import numpy as np
 import pytest
 
 from dispatcher.notes import NotesError
-from dispatcher.notes.brief import DECISION_CHARS, Brief, brief
+from dispatcher.notes.brief import DECISION_CHARS, RECALLED_CHARS, Brief, brief, recalled_section
 from dispatcher.notes.conversations import Exchange, read_exchanges, write_exchange, write_local_exchange
 from dispatcher.notes.decisions import link_decisions, parse_decision
-from dispatcher.notes.embeddings import EmbeddingError
 from dispatcher.notes.hook import check
-from dispatcher.notes.index import Hit, Index, fused, search_query
+from dispatcher.notes.index import Hit, Index, fused, recall_cutoff, search_query
 from dispatcher.notes.inference import Inference, infer, named, words
+from dispatcher.notes.memory import Item
 from dispatcher.notes.repo import Notes, project_folder
 from dispatcher.privacy.gateway import PrivacyGateway
+from fake_embedder import FakeEmbedder
 
 TERMS = """
 identifiers:
@@ -214,35 +214,6 @@ def test_an_index_from_an_older_version_is_rebuilt(store, index):
 
 # Searching by meaning
 
-class FakeEmbedder:
-    """Means by concepts: words in the same group mean the same thing. Counts what it embeds, and can
-    be made to fail."""
-    name = "fake-model"
-    GROUPS = [{"fish", "aquarium", "tank", "zebrafish"}, {"lamp", "light", "lights"}, {"backups", "backup", "copy", "copies"},
-              {"water", "watering", "irrigation", "drip"}]
-
-    def __init__(self):
-        self.embedded = 0
-        self.broken = False
-
-    def vector(self, text):
-        words = set(re.findall(r"[a-z]+", text.lower()))
-        v = np.array([len(words & g) for g in self.GROUPS], dtype=np.float32)
-        n = np.linalg.norm(v)
-        return v / n if n else v
-
-    def documents(self, texts):
-        if self.broken:
-            raise EmbeddingError("fake-model is broken")
-        self.embedded += len(texts)
-        return np.stack([self.vector(t) for t in texts])
-
-    def query(self, text):
-        if self.broken:
-            raise EmbeddingError("fake-model is broken")
-        return self.vector(text)
-
-
 @pytest.fixture
 def meaning(store, tmp_path):
     root = Path(store.root)
@@ -308,6 +279,36 @@ def test_turning_meaning_on_rebuilds_the_index_with_vectors(store, meaning, tmp_
     path = str(tmp_path / "data" / "notes.db")
     assert Index(store, path).find("fish and its lights") == []
     assert len(Index(store, path, meaning.embedder).find("fish and its lights")) == 1
+
+
+def test_recall_offers_only_notes_a_question_clearly_refers_to(meaning, store, caplog):
+    long = "Put it on a timer. " * 10
+    write_exchange(store, datetime(2026, 12, 14, 9, 0), 1, None, "how should the fish lights work", "A timer.", long)
+    write_exchange(store, datetime(2026, 12, 14, 9, 5), 1, None, "fish lights again?", "Same.", "")  # too short
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 2, None, "and the fish lights now", "Still.", long)  # too recent
+    before = "2026-12-15T08:30"
+    with caplog.at_level(logging.INFO):
+        found = meaning.index.recall("the fish and its lights", before=before)
+    assert {note.id for note, _ in found} == {"sessions/2026-12-13-0900-aquarium", "conversations/2026-12-14#e0900"}
+    assert all(score > 0.99 for _, score in found)
+    assert [r.best for r in caplog.records if getattr(r, "event", None) == "memory_recalled"] == [1.0]
+    assert meaning.index.recall("the fish", before=before) == []  # only partly alike: 0.71, under the floor
+    assert len(meaning.index.recall("the fish and its lights", before=before, limit=1)) == 1
+    assert meaning.index.recall("the fish and its lights", project="garden") == []
+    assert meaning.index.recall(" ") == []
+
+
+def test_recall_never_offers_a_superseded_decision(meaning):
+    ids = {note.id for note, _ in meaning.index.recall("copies")}
+    assert "homelab/decisions/0002-weekly-backups" not in ids and "homelab/decisions/0001-nightly-backups" in ids
+
+
+def test_without_a_model_nothing_is_recalled(store, tmp_path):
+    assert Index(store, str(tmp_path / "data" / "notes.db")).recall("backups") == []
+
+
+def test_the_recall_cutoff_is_half_an_hour_before():
+    assert recall_cutoff(datetime(2026, 12, 15, 9, 10)) == "2026-12-15T08:40"
 
 
 def test_the_image_has_the_model_the_code_loads():
@@ -522,6 +523,19 @@ def test_a_brief_without_notes_is_just_the_question():
     assert brief("homelab", " \n", [], "hi") == Brief(None, "hi", 0)
     assert brief("homelab", "State.", [], "hi") == Brief(
         "Background on the project homelab, as it stands now:\n\nState.", "The question:\n\nhi", 0)
+
+
+def test_a_brief_has_recalled_notes_before_the_question():
+    note = Item("exchange", "conversations/2026-12-14#e0900", None, "2026-12-14T09:00", "how should the fish lights work",
+                "A timer.\n\nOn at nine.", "Claude")
+    given = brief("", "", [], "and the lights?", [note])
+    assert given == Brief(None, "Earlier notes from the household's memory that this seems to refer to:\n\n"
+                                "An earlier question and its answer (conversations/2026-12-14#e0900, 2026-12-14):\n\n"
+                                "how should the fish lights work\n\nA timer.\n\nOn at nine.\n\n===\n\n"
+                                "The question:\n\nand the lights?", 0, 1)
+    long = Item("decision", "p/decisions/0001-x", "p", "2026-12-14", "X", "word " * 1000, "accepted")
+    assert "(cut short)" in recalled_section([long]) and len(recalled_section([long])) < RECALLED_CHARS + 200
+    assert recalled_section([]) == ""
 
 
 def test_a_long_decision_is_cut_short():

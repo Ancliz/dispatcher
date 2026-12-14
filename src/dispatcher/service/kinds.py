@@ -17,7 +17,7 @@ from dispatcher.jobs.store import Jobs
 from dispatcher.notes import NotesError
 from dispatcher.notes.brief import Brief, brief
 from dispatcher.notes.conversations import write_exchange
-from dispatcher.notes.index import Index
+from dispatcher.notes.index import RECALLED, Index, recall_cutoff
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
@@ -95,31 +95,38 @@ class Asker:
         committed hasn't been through the hook. Architecture terms in them don't hold the job, since
         you wrote them. A problem with the notes is logged, and the question goes without them."""
         job_id, project = job["id"], job["project"]
-        if not project:
-            return brief("", "", [], question)
+        state, hits = "", []
         try:
-            state = self.notes.state(project)
-            hits = self.index.search(project, question)
+            if project:
+                state = self.notes.state(project)
+                hits = self.index.search(project, question)
+            known = {f"{project}/state"} | {f"{h.project}/decisions/{h.name.removesuffix('.md')}" for h in hits}
+            recalled = [note for note, _ in self.index.recall(question, before=recall_cutoff(), limit=RECALLED + len(known))
+                        if note.id not in known][:RECALLED]
         except NotesError as err:
             log.warning("job %d goes without its notes: %s", job_id, err,
                         extra={"event": "notes_error", "job": job_id, "reason": str(err)})
             return brief("", "", [], question)
-        budget = self.args.state_budget
-        if len(state) > budget:
-            log.warning("%s/state.md is %d characters, over its budget of %d; trim it, since it goes with "
-                        "every question in the project", project, len(state), budget,
-                        extra={"event": "state_over_budget", "project": project, "chars": len(state), "budget": budget})
-        given = brief(project, state, hits, question)
+        if project:
+            budget = self.args.state_budget
+            if len(state) > budget:
+                log.warning("%s/state.md is %d characters, over its budget of %d; trim it, since it goes with "
+                            "every question in the project", project, len(state), budget,
+                            extra={"event": "state_over_budget", "project": project, "chars": len(state), "budget": budget})
+        elif not recalled:
+            return brief("", "", [], question)
+        given = brief(project or "", state, hits, question, recalled)
         (background, text), out = gw.redact_parts(given.background or "", given.text)
         if out.replaced:
             # The question was redacted already, so anything replaced now came from the notes
             log.warning("%s's notes had %d real name(s) in them, replaced before sending; run 'notes check'",
-                        project, len(out.replaced), extra={"event": "notes_unredacted", "project": project,
-                                                           "count": len(out.replaced)})
-        log.info("briefed job %d from %s: %d characters of state, %d decision(s)", job_id, project, len(state),
-                 given.decisions, extra={"event": "briefed", "job": job_id, "project": project,
-                                         "state_chars": len(state), "decisions": given.decisions})
-        return Brief(background or None, text, given.decisions)
+                        project or "the", len(out.replaced), extra={"event": "notes_unredacted", "project": project,
+                                                                    "count": len(out.replaced)})
+        log.info("briefed job %d from %s: %d characters of state, %d decision(s), %d recalled note(s)", job_id,
+                 project or "no project", len(state), given.decisions, given.recalled,
+                 extra={"event": "briefed", "job": job_id, "project": project, "state_chars": len(state),
+                        "decisions": given.decisions, "recalled": given.recalled})
+        return Brief(background or None, text, given.decisions, given.recalled)
 
     def thread(self, job_id: int) -> tuple[list[Turn], str | None]:
         """The job's thread so far, for a follow-up: the last THREAD_TURNS exchanges in full, as Claude

@@ -70,6 +70,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`: a brief's decisions were searched; never what was searched for |
 | `memory_searched` | info | `project`, `hits`, `words` (whether words were given), `by_meaning` (notes the embedding model found): the memory was searched or listed; never what for |
+| `memory_recalled` | info | `project`, `hits`, `best` (the best similarity, offered or not): notes were recalled for a question, or none were; never the question |
+| `recall_error` | error | a recall failed unexpectedly; the question goes on without it |
 | `embeddings_loaded` | info | `model`, `seconds`: the embedding model loaded |
 | `embeddings_failed` | warning | `reason`: the embedding model can't load or run, so the notes are searched by words alone until a restart; logged once |
 | `notes_embedded` | info | `made`, `cached`: notes embedded while the index was rebuilt, and those whose vectors were cached |
@@ -96,7 +98,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `local_turn_skipped` | info | `reason` (`house`, `claude` or `off`), `tools` (how many it called): a turn of the local model's wasn't logged |
 | `local_turn_failed` | warning | `reason`: the local model's answer couldn't be logged |
 | `threaded` | info | `job`, `turns` (sent in full), `summed`: a follow-up went with its conversation so far |
-| `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
+| `briefed` | info | `job`, `project`, `state_chars`, `decisions`, `recalled`: what went with a question; never the notes |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
 | `notes_unredacted` | warning | `project`, `count`: real names in the notes, replaced before sending; run `notes check` |
 | `override_failed` | warning | `reason`: the dropdown couldn't be set |

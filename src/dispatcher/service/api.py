@@ -62,6 +62,7 @@ class Api:
         app.router.add_post("/override", self.override)
         app.router.add_post("/voice", self.voice)
         app.router.add_post("/conversations/local", self.local_turn)
+        app.router.add_post("/recall", self.recall)
         app.router.add_get(CLIP_PATH, self.listening)
 
     async def health(self, request: web.Request) -> web.Response:
@@ -194,6 +195,17 @@ class Api:
             return error("'turn' must be a whole number from 1", 400)
         outcome = self.dispatcher.local.add(question.strip(), reply.strip(), cast(list[str], tools), turn)
         return web.json_response({"outcome": outcome})
+
+    async def recall(self, request: web.Request) -> web.Response:
+        """Earlier notes a question clearly refers to, for ollama-primer to add to it before the local
+        model reads it: {"question"} gives {"note", "ids"}, with note "" when nothing is recalled. Always
+        200, so a problem only means nothing is added."""
+        body = await json_body(request) or {}
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip():
+            return web.json_response({"note": "", "ids": []})
+        note, ids = self.dispatcher.toolbox.recall(question.strip())
+        return web.json_response({"note": note, "ids": ids})
 
     async def listening(self, request: web.Request) -> web.Response:
         """The clip a satellite plays before it listens again, in conversation mode."""

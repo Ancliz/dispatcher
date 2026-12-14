@@ -8,7 +8,7 @@ first, and one that only means the same thing is still found."""
 import logging, os, sqlite3, threading, time
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 
 import numpy as np
 
@@ -41,6 +41,24 @@ RRF_K = 60
 # A note found by meaning alone must be at least this similar (cosine). Measured with bge-small-en-v1.5
 # on 2026-12-15: paraphrases of a note scored 0.62 to 0.81, small talk 0.48 to 0.56
 MEANING_FLOOR = 0.6
+# Recall (notes offered unasked, before a question is answered) is stricter. Measured on the real notes
+# on 2026-12-15: paraphrases of earlier questions and decisions scored 0.73 to 0.85 against the right
+# note; house commands and new questions at most 0.73, and small talk up to 0.90 against logged small
+# talk. So a note must be at least this similar...
+RECALL_FLOOR = 0.74
+# ...and an exchange must have an answer at least this long: logged small talk and one-liners had at
+# most 96 characters, real answers at least 182
+RECALL_MIN_CHARS = 120
+# Exchanges from the last this many minutes aren't recalled: the conversation going on now, which the
+# model already has
+RECENT_MINUTES = 30
+# The most notes recalled for one question
+RECALLED = 2
+
+
+def recall_cutoff(now: datetime | None = None) -> str:
+    """The `before` for Index.recall: RECENT_MINUTES ago, in local time like the logs."""
+    return ((now or datetime.now()) - timedelta(minutes=RECENT_MINUTES)).isoformat(timespec="minutes")
 
 
 @dataclass(frozen=True)
@@ -244,6 +262,50 @@ class Index:
         scores = matrix @ wanted
         ranked = sorted((i for i in range(len(ids)) if scores[i] >= MEANING_FLOOR), key=lambda i: -float(scores[i]))
         return [ids[i] for i in ranked[:CANDIDATES]]
+
+    def recall(self, text: str, project: str | None = None, before: str | None = None, limit: int = 2) -> list[tuple[Item, float]]:
+        """The notes `text` most clearly refers to, by meaning, with how similar each is, best first: at
+        least RECALL_FLOOR, never a superseded decision or an exchange with a short answer, and only
+        exchanges logged before `before` (an ISO time, so the conversation going on now, which the
+        model already has, is left out). Only in `project` if given. None without an embedding model:
+        words alone are too loose to offer a note unasked. `text` should be redacted."""
+        if self.embedder is None or not text.strip():
+            return []
+        where = ["NOT (m.kind = 'decision' AND m.status = 'superseded')",
+                 f"NOT (m.kind = 'exchange' AND length(m.body) < {RECALL_MIN_CHARS})"]
+        given: list[object] = []
+        if before is not None:
+            where.append("NOT (m.kind = 'exchange' AND m.at >= ?)")
+            given.append(before)
+        if project is not None:
+            where.append("m.project = ?")
+            given.append(project)
+        db = self.connect()
+        try:
+            if self.embedding_failed:
+                return []
+            rows = db.execute(f"SELECT m.id, v.vec FROM memory m JOIN vectors v ON v.id = m.id WHERE {' AND '.join(where)}",
+                              given).fetchall()
+            if not rows:
+                return []
+            try:
+                wanted = self.embedder.query(text)
+            except EmbeddingError as err:
+                self.embedding_broke(err)
+                return []
+            matrix = np.stack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
+            if matrix.shape[1] != wanted.shape[0]:
+                return []
+            scores = matrix @ wanted
+            ranked = sorted((i for i in range(len(rows)) if scores[i] >= RECALL_FLOOR), key=lambda i: -float(scores[i]))[:limit]
+            found = self.fetch(db, [rows[i][0] for i in ranked])
+        finally:
+            db.close()
+        by_id = {rows[i][0]: float(scores[i]) for i in ranked}
+        # The best score, offered or not, for tuning RECALL_FLOOR from the logs
+        log.info("recalled %d note(s)", len(found), extra={"event": "memory_recalled", "project": project, "hits": len(found),
+                                                          "best": round(float(scores.max()), 3)})
+        return [(i, by_id[i.id]) for i in found]
 
     def fetch(self, db: sqlite3.Connection, ids: list[str]) -> list[Item]:
         """The notes with these ids, in this order."""

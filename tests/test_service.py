@@ -4,9 +4,12 @@ Assistant, in capture mode. All names are made up."""
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false
 
 import logging, os, time
+from datetime import datetime
 
 from dispatcher.claude.answer import Answer, Memory
+from dispatcher.notes.conversations import write_exchange
 from dispatcher.service.api import Api
+from fake_embedder import FakeEmbedder
 from support import answered, projects, request, run_dispatcher, sent, until
 
 
@@ -166,3 +169,31 @@ def test_the_local_model_s_answers_are_logged_and_house_commands_and_claude_s_ar
     assert "**You:** what is a subnet ^e" in none and "**Local model:** A range of addresses." in none
     assert "Robin" not in homelab + none and "lights" not in homelab + none and "vlan" not in homelab + none
     assert [r.reason for r in caplog.records if getattr(r, "event", None) == "local_turn_skipped"] == ["house", "claude", "claude", "off"]
+
+# Recall
+
+def test_recall_adds_the_notes_a_question_refers_to(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        d.index.embedder = FakeEmbedder()
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        notes = d.notes
+        write_exchange(notes, datetime(2026, 12, 1, 9, 0), 1, None, "how should Robin's fish lights work",
+                       "On a timer.", "The lamp goes on at nine. " * 10)
+        api = Api(d)
+        recalled = answered(await api.recall(request({"question": "and Robin's fish and their lights?"})))
+        nothing = answered(await api.recall(request({"question": "tell me a joke"})))
+        empty = answered(await api.recall(request({})))
+        job, _ = d.jobs.add("quick", "and the fish and their lights?")
+        await until(lambda: d.jobs.get(job)["status"] == "done")
+        return recalled, nothing, empty, sent(tmp_path)
+
+    recalled, nothing, empty, [text] = run_dispatcher(tmp_path, body)
+    assert recalled["ids"] == ["conversations/2026-12-01#e0900"]
+    assert "how should Robin's fish lights work. On a timer." in recalled["note"]  # real names, for the local model
+    assert nothing == empty == {"note": "", "ids": []}
+    # Claude gets it redacted, before the question
+    assert ("Earlier notes from the household's memory that this seems to refer to:\n\nAn earlier question and its answer "
+            "(conversations/2026-12-01#e0900, 2026-12-01):\n\nhow should <PERSON-1>'s fish lights work") in text
+    assert text.endswith("The question:\n\nand the fish and their lights?") and "Robin" not in text

@@ -21,7 +21,7 @@ from dispatcher.house.selects import Selects
 from dispatcher.jobs import Conflict, NotFound
 from dispatcher.jobs.store import Jobs
 from dispatcher.notes import NotesError
-from dispatcher.notes.index import Index
+from dispatcher.notes.index import RECALLED, Index, recall_cutoff
 from dispatcher.notes.memory import Item
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
@@ -45,6 +45,11 @@ STATE_CHARS = 6000
 FOUND_SHOWN = 6
 FOUND_TEXT = 400
 DAY_SHOWN = 30
+
+# What goes before notes recalled for a question, and how much of each note's text
+RECALL_INTRO = ("Notes from the shared memory that may be what the user means. The user didn't say these; use "
+                "one only if it fits, and script__read_memory reads one in full:")
+RECALL_TEXT = 250
 
 # The kinds of note, as the tools name them
 KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state"}
@@ -250,6 +255,26 @@ class Toolbox:
         if not found:
             return "Nothing in the memory matches that." if query.strip() else "There's nothing in the memory for that."
         return "\n\n".join(described(i, short(i.body, FOUND_TEXT)) for i in found)
+
+    def recall(self, question: str) -> tuple[str, list[str]]:
+        """Earlier notes `question` clearly refers to (see Index.recall), as a note for the local model
+        to read with it, with the real names, and their ids; ("", []) for none. Never raises: recall
+        only ever adds to a question."""
+        try:
+            found = self.index.recall(self.redacted(question), before=recall_cutoff(), limit=RECALLED)
+        except NotesError as err:
+            log.warning("couldn't recall notes for a question: %s", err, extra={"event": "notes_error", "reason": str(err)})
+            return "", []
+        except Exception:
+            log.exception("recalling notes for a question failed", extra={"event": "recall_error"})
+            return "", []
+        if not found:
+            return "", []
+        lines = [RECALL_INTRO]
+        for note, _ in found:
+            what = described(note, "").splitlines()[0]
+            lines.append(f"- {what}: {short(note.title, 200)}. {short(note.body, RECALL_TEXT)}")
+        return self.restored("\n".join(lines)), [note.id for note, _ in found]
 
     async def read_memory(self, given: dict[str, Any]) -> str:
         id = given["id"].strip().removesuffix(".md")

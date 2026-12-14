@@ -183,6 +183,9 @@ Assistant's conversation it is, from 1. The dispatcher keeps only answers:
   it comes. While local only is on, `ask_claude` and the "ask Claude" intents only tell the model to
   answer itself, so that answer is logged.
 
+Each new question also gets the notes it clearly refers to, added by ollama-primer from
+`POST /recall` before the model reads it (see [Recall](notes.md#recall)).
+
 The first turn's project is worked out as a question for Claude's is, without asking when it's
 ambiguous, and the conversation's later turns go in the same project. The answer is
 `{"outcome": ...}`: `logged`, `house`, `claude`, `off` (`DISPATCH_CONVERSATIONS=0`) or `failed`.

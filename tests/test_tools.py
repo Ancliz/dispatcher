@@ -19,7 +19,8 @@ from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.tools import Tool, ToolError, call
-from dispatcher.tools.toolbox import Toolbox, ago, model_name
+from dispatcher.tools.toolbox import RECALL_INTRO, RECALL_TEXT, Toolbox, ago, model_name, short
+from fake_embedder import FakeEmbedder
 
 TERMS = """
 identifiers:
@@ -231,6 +232,29 @@ def test_read_memory_by_id_or_day(box, tmp_path):
     assert use(box, "read_memory", id="2026-12-13") == "Nothing was asked on Sunday 13 December 2026."
     with pytest.raises(ToolError, match="no note homelab/nope; search_memory gives the ids"):
         use(box, "read_memory", id="homelab/nope")
+
+
+def test_recall_gives_the_notes_a_question_refers_to_with_real_names(box, tmp_path):
+    box.toolbox.index.embedder = FakeEmbedder()
+    notes = Notes(str(tmp_path / "notes"))
+    write_exchange(notes, datetime(2026, 12, 14, 9, 0), 1, None, "are the fish lights on <HOST-1>",
+                   "Yes, <HOST-1> runs them.", "It turns the lamp on at nine. " * 10)
+    note, ids = box.toolbox.recall("the fish and their lights")
+    assert ids == ["conversations/2026-12-14#e0900"]
+    # Cut while it has the placeholders, as the notes do; the real names go back in after
+    body = "Yes, <HOST-1> runs them.\n\n" + ("It turns the lamp on at nine. " * 10).strip()
+    assert note == (RECALL_INTRO + "\n- conversations/2026-12-14#e0900 (asked, and Claude answered, Monday 14 December "
+                    "2026, 09:00): are the fish lights on fileserver. " + short(body, RECALL_TEXT).replace("<HOST-1>", "fileserver"))
+    assert note.endswith("...") and len(note) < len(RECALL_INTRO) + RECALL_TEXT + 150
+    assert box.toolbox.recall("tell me a joke") == ("", [])
+
+
+def test_recall_never_fails_a_question(box, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise RuntimeError("disk on fire")
+    monkeypatch.setattr(box.toolbox.index, "recall", broken)
+    assert box.toolbox.recall("anything") == ("", [])
+    assert "recalling notes for a question failed" in caplog.text
 
 
 # Jobs

@@ -124,8 +124,8 @@ local model's, never left the house). House commands aren't logged. `DISPATCH_CO
 the logs off.
 
 The logs, like every other note, are read back by the local model's `search_memory` and
-`read_memory` tools, with the real names put
-back, so either model's earlier answers can be found. They're still never given to Claude.
+`read_memory` tools, with the real names put back, so either model's earlier answers can be found,
+and an exchange a new question clearly refers to is recalled (see [Recall](#recall)).
 
 ## Session notes
 
@@ -144,5 +144,38 @@ uncommitted for review:
 The next session in the project starts from a brief, not from an old transcript: `state.md`, the
 latest session note's open threads and next step, and the decisions that match its first request,
 with the real names put back, since Claude Code works with them. That keeps each session's context
-short and current: what's settled lives in the notes, and the conversation logs are the record for
-reading, never given back to Claude. The commit hook checks session notes like any other note.
+short and current: what's settled lives in the notes, and an old transcript comes back only as an
+exchange the request clearly refers to (see [Recall](#recall)). The commit hook checks session notes like
+any other note.
+
+## Recall
+
+Before a question is answered, the notes it clearly refers to are found by meaning and given with it,
+unasked, so "what cable are we running to the garage" brings back the decision about the garage
+node's cable. Recall is stricter than a search, since nobody asked for it:
+
+- It works by meaning only, with the embedding model; words alone are too loose (on "tell me a joke",
+  "tell" matched "Tell me about Genghis Khan"). Without the model nothing is recalled.
+- A note must be at least 0.74 similar (`RECALL_FLOOR`), at most 2 are given, and never a superseded
+  decision.
+- An exchange must have an answer of at least 120 characters, which leaves out logged small talk
+  ("thanks", "good morning") and one-liners.
+- Exchanges from the last 30 minutes aren't recalled: that's the conversation going on now, which the
+  model already has.
+
+Measured on the real notes on 2026-12-15 with sentences written for it: 10 of 11 paraphrases of
+earlier questions and decisions recalled the right note (the one missed scored 0.73), and none of 20
+house commands, small talk and new questions recalled anything. Each recall logs `memory_recalled`
+with the best score, offered or not, so the floor can be tuned from real use.
+
+Where it goes:
+
+- **The local model:** ollama-primer asks `POST /recall` for each new question (waiting at most
+  300 ms), and adds the note it gets, with the real names, to the question in what the model reads:
+  the notes' ids and a short part of each, and that `script__read_memory` reads one in full. Home
+  Assistant's own request isn't changed, and the conversation log keeps the question as it was said.
+- **Claude:** a `quick` or `think` question's brief gets the recalled notes, redacted, after the
+  decisions and before the question, whether it's in a project or not. Notes already in the brief
+  (the project's state and matching decisions) aren't given twice.
+- **Claude Code:** a new session's first turn gets them too, with the real names, after where the
+  last session left off and the decisions.
