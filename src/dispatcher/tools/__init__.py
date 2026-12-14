@@ -1,8 +1,8 @@
 """Tools: the dispatcher's own abilities as tools the local language model can call, through Home
 Assistant scripts that send {"action": "tool", "tool": ..., "input": {...}} to /voice.
 
-    toolbox.py      Toolbox: the core's tools (the notes projects, the jobs, where answers go), and
-                    the ones plugins add
+    toolbox.py      Toolbox: the core's tools (the notes projects, the conversation logs, the jobs,
+                    where answers go), and the ones plugins add
     monitoring.py   Monitoring: read-only tools over the house's Prometheus and Loki
 
 A tool is a name, a description saying when to call it, the JSON Schema of what it takes, and an async

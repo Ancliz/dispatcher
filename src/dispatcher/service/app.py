@@ -15,6 +15,7 @@ from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
 from dispatcher.service.kinds import Asker, redacting
 from dispatcher.service.learning import Learner
+from dispatcher.service.local import LocalLog
 from dispatcher.service.projects import Projects
 from dispatcher.tools.monitoring import Monitoring
 from dispatcher.tools.toolbox import Toolbox
@@ -70,6 +71,8 @@ class Dispatcher:
                                self.house, self.monitoring.tools())
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox)
+        self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for, self.toolbox.names,
+                              lambda: self.house.local_only, args.conversations)
         self.plugins = Plugins()
         self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra,
                           self.voice.claims)

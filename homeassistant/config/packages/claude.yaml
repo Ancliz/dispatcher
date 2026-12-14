@@ -249,6 +249,35 @@ script:
       - stop: Done
         response_variable: result
 
+  search_conversations:
+    alias: Search earlier conversations
+    description: >-
+      Finds what was asked and answered before, in the last month: the exchanges that match some
+      words, or the latest. Call it when the user asks what they asked or were told earlier, or
+      refers back to an earlier conversation.
+    icon: mdi:history
+    mode: parallel
+    fields:
+      query:
+        description: What the earlier conversation was about, in a few words. Leave it out for the latest.
+        selector:
+          text:
+      project:
+        description: Only this notes project, as the user said it. Leave it out for all.
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: search_conversations
+            input: >-
+              {{ {'query': query | default(''), 'project': project | default('')} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
   list_jobs:
     alias: Jobs
     description: >-
@@ -393,7 +422,7 @@ script:
     mode: parallel
     fields:
       host:
-        description: The machine's name, such as iris, or nas for the NAS.
+        description: The machine's name.
         selector:
           text:
     sequence:
@@ -434,7 +463,7 @@ script:
     mode: parallel
     fields:
       host:
-        description: The machine's name, such as iris, or nas for the NAS. Leave it out for every machine.
+        description: The machine's name.
         selector:
           text:
       hours:
@@ -466,7 +495,7 @@ script:
     mode: parallel
     fields:
       host:
-        description: The machine's name, such as iris, or nas for the NAS. Leave it out for every machine.
+        description: The machine's name Leave it out for every machine.
         selector:
           text:
       service:

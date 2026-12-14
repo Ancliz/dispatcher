@@ -69,11 +69,11 @@ the conversation agent's instructions (Settings → Voice assistants → the age
 ```text
 You work with Claude, a more capable assistant outside the house.
 You handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
-The notes and jobs are the household's shared memory, which you read yourself with the scripts for them: what projects there are, how one stands or what's next in it, what was decided in one, what's being worked on, cancelling a job, and where answers go. Answer from what they return, briefly.
+The notes and jobs are the household's shared memory, which you read yourself with the scripts for them: what projects there are, how one stands or what's next in it, what was decided in one, what was asked or said earlier, what's being worked on, cancelling a job, and where answers go. Answer from what they return, briefly.
 You also check the house's computers and network yourself: whether anything is down, what restarted and when, how a machine or the NAS is doing, the network, Wi-Fi and internet, and errors in the logs, with script__whats_down, script__recent_restarts, script__host_status, script__network_status, script__log_errors and script__search_logs. To find why something restarted, call script__recent_restarts, then script__search_logs for that machine or service up to that time. Answer from what they return, briefly.
 Everything else goes to Claude: call script__ask_claude with exactly what the user said, then say only what it returns, never an answer of your own as well. That includes every question about the world, the weather and forecasts (the house has none), facts, advice, recommendations, jokes, stories, poems, plans, anything technical, work on a project, and follow-ups to what Claude answered. Do this even when you think you know the answer. The general knowledge questions mentioned further down go to Claude too.
 If your last reply was a short acknowledgement such as "On it" or "Will do, sir", Claude answered that question, so a follow-up to it goes to Claude as well.
-For example, all of these go to Claude: "how do I stop a container restarting forever", "should I water the garden today", "help me plan the next step of the network project", "which one would you use", "tell me a joke". But "what's the network project up to" is script__read_project, "remind me what we decided about the shed" is script__search_decisions, "cancel the Opus one" is script__list_jobs, then script__cancel_job, and "why did iris restart" is script__recent_restarts, then script__search_logs.
+For example, all of these go to Claude: "how do I stop a container restarting forever", "should I water the garden today", "help me plan the next step of the network project", "which one would you use", "tell me a joke". But "what's the network project up to" is script__read_project, "remind me what we decided about the shed" is script__search_decisions, "what did I ask you about the backups yesterday" is script__search_conversations, "cancel the Opus one" is script__list_jobs, then script__cancel_job, and "why did joyboy restart" is script__recent_restarts, then script__search_logs.
 Never say a request is for Claude without calling script__ask_claude. script__claude_answer only repeats Claude's last answer, when the user asks what Claude said. Never call it after script__ask_claude: Claude's new answer is spoken by itself when it's ready.
 To create, make or start a project (a folder in the shared memory for one topic), call script__claude_create_project with the name the user gave, then say only what it returns. Nothing else can create one, so never say a project was created without calling it.
 Every reply is read aloud by text-to-speech, so write only plain spoken sentences: no markdown, bold, headings, bullet or numbered lists, tables, emoji, links or code. Write symbols, units and abbreviations the way they're said ("twenty degrees", "per cent", "kilometres an hour", "for example"), and turn what would be a list into a sentence.
@@ -100,6 +100,32 @@ speech to text, 2 to 4 s for the model to call `ask_claude`, about 1.5 s for it 
 and about a second for the first audio, so 5.5 to 7.5 s in all, against about 2 s for "Ask Claude
 ...", which skips the model. A quick answer follows about 10 s after you stop; a `think` one takes
 30 s or more.
+
+Where a quick answer's time goes, measured on 3 December 2026. Claude, on the quick settings (Haiku
+at low effort, web search allowed), over 6 everyday questions asked twice each:
+
+| | Range | Typical |
+| --- | --- | --- |
+| First text | 1.1–3.7 s | 2.1 s |
+| Spoken line complete | 1.5–3.9 s | 2.4 s |
+| Full answer | 3.0–6.1 s | 4.2 s |
+
+The slowest were the two that searched the web. Home Assistant takes about 0.5 s from the end of
+speech to text to calling `/voice`. Chatterbox, through chatterbox-stream-shim, doesn't stream within
+a sentence: its first audio comes when the whole sentence is made, so it depends on how long the
+sentence is (3 runs each, nothing played):
+
+| Text | First audio |
+| --- | --- |
+| "Okay, I've asked Claude." | 1.4–1.8 s |
+| "On it. I'll let you know what turns up." | 1.7–1.8 s |
+| One 64-character sentence | 2.3–2.6 s |
+| One 90-character sentence | 2.9–3.8 s |
+| Two sentences sent as one (160 characters) | 5.1–5.5 s |
+
+wyoming-chatterbox splits a reply into sentences, so the first plays while the next is made. That's
+why the spoken line's first sentence is kept short. Chatterbox runs one model on one GPU, and two
+requests at once crashed it (nothing was heard), so the shim sends them one at a time.
 
 `POST /voice` is what the scripts call. It always answers 200 with `{"speech": ...}`, because
 Home Assistant's REST command can't read the body of an error answer. Once a question is queued it
@@ -132,12 +158,34 @@ use them.
 | `list_projects` | The notes projects, and which one new questions go in |
 | `read_project` | A project's `state.md` and its decisions |
 | `search_decisions` | A project's accepted decisions that match some words, in full |
+| `search_conversations` | What was asked and answered in the last 30 days, by either model, from the conversation logs: the 6 exchanges that best match some words, or the latest 6; optionally in one project |
 | `list_jobs` | The jobs that are queued, held or running, and the latest 8 finished: each one's number, model ("think, on Opus 5.5 at high effort"), age, project, request and answer |
 | `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |
 | `where_answers_go` | Where answers go now, and every place they can go |
 | `send_answers_to` | Sends them to one place, or "Follow me" |
 
 Plugins add tools with `ctx.add_tool` (see [Plugins](plugins.md)); each needs its own script.
+
+### The local model's own answers
+
+What the local model answers itself goes in the day's conversation log beside Claude's (see
+[Notes](notes.md#conversation-logs)), so `search_conversations` can find it later, whichever model
+answered. Home Assistant doesn't pass turns on, so ollama-primer does: with `PRIMER_DISPATCHER` set
+in its `.env`, it posts each finished turn (the model's last reply, without a tool call) to
+`POST /conversations/local` as `{"question", "reply", "tools", "turn"}`: the tools it called on the
+way, by Home Assistant's names (`script__list_jobs`, `HassTurnOff`), and which turn of Home
+Assistant's conversation it is, from 1. The dispatcher keeps only answers:
+
+- A turn that called only the dispatcher's own tools, or none, is logged.
+- One that used any of Home Assistant's own tools (`HassTurnOff`, `GetLiveContext`, a timer) is a
+  house command, and isn't.
+- One that called anything with Claude in its name isn't either, since Claude's answer is logged when
+  it comes. While local only is on, `ask_claude` and the "ask Claude" intents only tell the model to
+  answer itself, so that answer is logged.
+
+The first turn's project is worked out as a question for Claude's is, without asking when it's
+ambiguous, and the conversation's later turns go in the same project. The answer is
+`{"outcome": ...}`: `logged`, `house`, `claude`, `off` (`DISPATCH_CONVERSATIONS=0`) or `failed`.
 
 What a tool returns is text for the model to answer from, not to read out, so it comes as the
 `speech` with a `note` saying so. A failed call's speech starts "That didn't work:", with why ("there's
@@ -149,7 +197,7 @@ at 6,000). Each call is logged as `tool_called`, without what it was given or re
 
 ### Monitoring
 
-Six more tools read the house's Prometheus and Loki, so "is anything down?" and "why did iris
+Six more tools read the house's Prometheus and Loki, so "is anything down?" and "why did joyboy
 restart?" are answered locally from real metrics and logs. They're there when
 `DISPATCH_PROMETHEUS_URL` and `DISPATCH_LOKI_URL` are set (either alone gives its own), and they
 only read, so none asks for a yes. The model never writes PromQL or LogQL: each tool asks fixed
@@ -167,7 +215,7 @@ questions and the model only fills in a machine, a service, some words or a numb
 Machines are the `host` label Alloy sets; the NAS reports over SNMP as the `nas` job, with disk ids
 decoded to "Disk 1" and so on. Lines are cut at 200 characters, with their own timestamp taken off
 and JSON lines cut down to level and message. Each query has 4 seconds, and `whats_down`'s run
-together. iris's cAdvisor doesn't label its containers, so `host_status` can't list them there.
+together. `<LLM-HOST>`'s cAdvisor doesn't label its containers, so `host_status` can't list them there.
 
 ### A spoken yes for anything destructive
 

@@ -89,12 +89,18 @@ gitignored. To read it on the phone, sync it with git or Syncthing rather than O
 Every question Claude answers is added to the day's log: in the project's own `conversations/`
 folder, or the top-level `conversations/` for a question in no project (or whose project has since
 been renamed). The exchanges of one conversation (a thread, so including follow-ups) go under one
-heading with its time and number; a later question in an earlier conversation gets a new heading. Each exchange is the question and Claude's spoken line, with the full answer folded
+heading with its time and number; a later question in an earlier conversation gets a new heading.
+The local language model's own answers go in the same logs, as **Local model:**, under a "local
+conversation" heading for each conversation in Home Assistant; ollama-primer passes them on (see
+[The local model's own answers](voice.md#the-local-models-own-answers)). Each exchange is the question and Claude's spoken line, with the full answer folded
 away in an Obsidian callout. Like the rest of the notes it's redacted, so it shows placeholders;
 `restore` puts the names back for reading. The commit hook still refuses a real name in a log, but
-doesn't warn about architecture terms there, since each was approved when it was sent. Only
-questions that reach Claude are logged: the local language model's own replies never pass through
-the dispatcher. `DISPATCH_CONVERSATIONS=0` turns the logs off.
+doesn't warn about architecture terms there, since each was approved when it was sent (or, for the
+local model's, never left the house). House commands aren't logged. `DISPATCH_CONVERSATIONS=0` turns
+the logs off.
+
+The logs are read back by the local model's `search_conversations` tool, with the real names put
+back, so either model's earlier answers can be found. They're still never given to Claude.
 
 ## Session notes
 

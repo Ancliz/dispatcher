@@ -125,3 +125,43 @@ def test_each_answer_is_added_to_the_day_s_conversation_log(tmp_path):
     assert len(logs) == 1 and logs[0][0] == f"{time.strftime('%Y-%m-%d')}.md"
     assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue\n\n**Claude:** " in logs[0][1]
     assert "Robin" not in logs[0][1] and "not logged" not in logs[0][1] and "Robin" in placeholders
+
+# The local model's turns, from ollama-primer
+
+def test_the_local_model_s_answers_are_logged_and_house_commands_and_claude_s_arent(tmp_path, caplog):
+    projects(tmp_path, "homelab")
+    (tmp_path / "notes" / "homelab" / "state.md").write_text("Backups and disks and the fileserver.\n")
+
+    async def body(d, fake):
+        (tmp_path / "private" / "terms.yaml").write_text("identifiers:\n  person: [Robin]")
+        api = Api(d)
+
+        async def turn(**given):
+            response = await api.local_turn(request(given))
+            return response.status, answered(response)
+
+        out = [
+            await turn(question="how are Robin's backups and disks", reply="Fine, Robin.", tools=["script__list_jobs"]),
+            await turn(question="and the disks", reply="Also fine.", turn=2),
+            await turn(question="lights off", reply="Done.", tools=["HassTurnOff"]),
+            await turn(question="what is a vlan", reply="I've asked Claude.", tools=["script__ask_claude"]),
+            await turn(question="what did it say", reply="It said no.", tools=["script__claude_answer"])
+        ]
+        d.house.local_only = True
+        out.append(await turn(question="what is a subnet", reply="A range of addresses.", tools=["intent_script__ClaudeAsk"]))
+        d.local.enabled = False
+        out.append(await turn(question="not logged", reply="No."))
+        out += [await turn(question=" ", reply="No."), await turn(question="q", reply="a", tools="x"),
+                await turn(question="q", reply="a", turn=0)]
+        folders = [tmp_path / "notes" / "homelab" / "conversations", tmp_path / "notes" / "conversations"]
+        return out, [f.read_text() for folder in folders for f in folder.iterdir()]
+
+    with caplog.at_level(logging.INFO):
+        out, (homelab, none) = run_dispatcher(tmp_path, body)
+    assert [o[1].get("outcome") for o in out] == ["logged", "logged", "house", "claude", "claude", "logged", "off", None, None, None]
+    assert [o[0] for o in out[-3:]] == [400, 400, 400]
+    assert "· local conversation\n\n**You:** how are <PERSON-1>'s backups and disks\n\n**Local model:** Fine, <PERSON-1>." in homelab
+    assert homelab.endswith("**Local model:** Also fine.")  # the conversation's later turn stays in its project
+    assert "**You:** what is a subnet\n\n**Local model:** A range of addresses." in none
+    assert "Robin" not in homelab + none and "lights" not in homelab + none and "vlan" not in homelab + none
+    assert [r.reason for r in caplog.records if getattr(r, "event", None) == "local_turn_skipped"] == ["house", "claude", "claude", "off"]

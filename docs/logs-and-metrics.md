@@ -88,6 +88,9 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `memory_failed` | warning | `job`, `reason`: a proposed decision couldn't be written; the answer still stands |
 | `conversation_logged` | info | `file`, `conversation` (its thread), `project`: an exchange was added to the day's conversation log |
 | `conversation_log_failed` | warning | `job`, `reason`: an exchange couldn't be logged; the answer still stands |
+| `local_conversation_logged` | info | `file`, `project`: the local model's own answer was added to the day's conversation log |
+| `local_turn_skipped` | info | `reason` (`house`, `claude` or `off`), `tools` (how many it called): a turn of the local model's wasn't logged |
+| `local_turn_failed` | warning | `reason`: the local model's answer couldn't be logged |
 | `threaded` | info | `job`, `turns` (sent in full), `summed`: a follow-up went with its conversation so far |
 | `briefed` | info | `job`, `project`, `state_chars`, `decisions`: what went with a question; never the notes |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |

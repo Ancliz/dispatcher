@@ -4,6 +4,7 @@ Every name here is made up."""
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportArgumentType=false
 
 import asyncio, logging
+from datetime import datetime, timedelta
 from types import SimpleNamespace as NS
 
 import pytest
@@ -12,6 +13,7 @@ from dispatcher.announce import AnnounceError
 from dispatcher.claude.prompt import Route
 from dispatcher.jobs.kinds import Kind
 from dispatcher.jobs.store import Jobs
+from dispatcher.notes.conversations import write_exchange, write_local_exchange
 from dispatcher.notes.index import Index
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
@@ -112,7 +114,8 @@ def use(box, name, **given):
 
 
 def test_every_tool_is_offered(box):
-    assert box.toolbox.names() == {"list_projects", "read_project", "search_decisions", "list_jobs", "cancel_job",
+    assert box.toolbox.names() == {"list_projects", "read_project", "search_decisions", "search_conversations",
+                                   "list_jobs", "cancel_job",
                                    "where_answers_go", "send_answers_to"}
 
 
@@ -197,6 +200,30 @@ def test_search_decisions_by_real_names(box):
 
 
 # Jobs
+
+def test_search_conversations_finds_either_model_s_answers_with_real_names(box, tmp_path):
+    notes = Notes(str(tmp_path / "notes"))
+    now = datetime.now().replace(second=0, microsecond=0)
+    write_exchange(notes, now - timedelta(days=40), 1, None, "backups long ago", "Old.", "")
+    write_exchange(notes, now - timedelta(hours=2), 2, "homelab", "why are backups to <HOST-1> slow",
+                   "The disk is full.", "The disk on <HOST-1> is 95% full.")
+    write_local_exchange(notes, now - timedelta(hours=1), None, "diagnose yourself", "The cache is warm.", False)
+    write_local_exchange(notes, now, None, "tell me a joke", "No.", False)
+
+    latest = use(box, "search_conversations")
+    assert latest.index("tell me a joke") < latest.index("diagnose yourself") < latest.index("fileserver")
+    assert "long ago" not in latest and "<HOST-1>" not in latest
+    assert "  Answered: The disk is full.\n  In full: The disk on fileserver is 95% full." in latest
+
+    found = use(box, "search_conversations", query="the fileserver backups")
+    assert found.startswith(f"{now - timedelta(hours=2):%A %-d %B, %H:%M}, in homelab\n  Asked: why are backups to fileserver slow")
+    assert "joke" not in found
+    assert use(box, "search_conversations", query="diagnose").count("Asked:") == 1
+    assert use(box, "search_conversations", project="homelab").count("Asked:") == 1
+    assert use(box, "search_conversations", query="  ", project=" ").count("Asked:") == 3
+    assert use(box, "search_conversations", query="zebras") == "Nothing in the last 30 days matches that."
+    assert use(box, "search_conversations", project="garden") == "Nothing was asked in garden in the last 30 days."
+
 
 def test_list_jobs(box):
     jobs = box.jobs

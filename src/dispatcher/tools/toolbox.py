@@ -1,5 +1,6 @@
-"""Toolbox: the core's tools for the local language model. That's the notes projects, the jobs (what's
-queued, running or recently answered, and cancelling one), and where answers are spoken. The notes and
+"""Toolbox: the core's tools for the local language model. That's the notes projects, the conversation
+logs (what was asked and answered, by either model), the jobs (what's queued, running or recently
+answered, and cancelling one), and where answers are spoken. The notes and
 jobs are the household's one memory, whichever model or agent did the work, so the tools speak of
 them without naming one. Plugins add theirs to `extra`.
 
@@ -9,7 +10,7 @@ so what a tool returns has the real names put back when the gateway can run."""
 
 import logging, re
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from dispatcher.announce import AnnounceError
@@ -19,7 +20,9 @@ from dispatcher.house.selects import Selects
 from dispatcher.jobs import Conflict, NotFound
 from dispatcher.jobs.store import Jobs
 from dispatcher.notes import NotesError
+from dispatcher.notes.conversations import Exchange, read_exchanges
 from dispatcher.notes.index import Index
+from dispatcher.notes.inference import words
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
@@ -37,6 +40,11 @@ FINISHED_SHOWN = 8
 JOB_TEXT = 300
 # A project's state.md is cut at this many characters
 STATE_CHARS = 6000
+# search_conversations looks this many days back, and returns at most this many exchanges, each full
+# answer cut at this many characters
+CONVERSATION_DAYS = 30
+CONVERSATIONS_SHOWN = 6
+CONVERSATION_TEXT = 600
 
 
 def model_name(model: str) -> str:
@@ -136,6 +144,11 @@ class Toolbox:
                  "and return them in full.", self.search_decisions,
                  {"project": project, "query": {"type": "string", "description": "What to look for"}},
                  ("project", "query")),
+            Tool("search_conversations", "Find what was asked and answered before, by voice or typed, in the last "
+                 f"{CONVERSATION_DAYS} days: the exchanges that best match some words, or without words the latest. "
+                 "Optionally only in one project.", self.search_conversations,
+                 {"query": {"type": "string", "description": "What to look for; leave out for the latest"},
+                  "project": project}),
             Tool("list_jobs", "List the jobs that are queued, held, running or recently finished, newest first, "
                  "with each one's number, kind, model, how long ago, project, what was asked and the answer.", self.list_jobs),
             Tool("cancel_job", "Cancel a job that's queued, held or running, by its number from list_jobs. It "
@@ -206,6 +219,39 @@ class Toolbox:
             return f"No accepted decision in {project} matches that."
         return "\n\n".join(f"## {hit.name.removesuffix('.md')}: {hit.title} ({hit.decided})\n\n{hit.body.strip()}"
                            for hit in hits)
+
+    async def search_conversations(self, given: dict[str, Any]) -> str:
+        project = self.project(given) if given.get("project", "").strip() else None
+        query = given.get("query", "").strip()
+        try:
+            # The logs are redacted, so the words are too, for their placeholders to match
+            query = self.gateway().redact(query, save=False).text if query else ""
+        except PrivacyGatewayError:
+            pass  # the other words still match
+        since = datetime.now().date() - timedelta(days=CONVERSATION_DAYS)
+        try:
+            found = [e for e in read_exchanges(self.notes, since) if project is None or e.project == project]
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        wanted = words(query)
+        if wanted:
+            scored = [(len(wanted & words(f"{e.question} {e.said} {e.full}")), e) for e in found]
+            found = [e for score, e in sorted(scored, key=lambda s: (s[0], s[1].when), reverse=True) if score]
+        else:
+            found.reverse()
+        where = f" in {project}" if project else ""
+        if not found:
+            return f"Nothing{where} in the last {CONVERSATION_DAYS} days matches that." if wanted else \
+                f"Nothing was asked{where} in the last {CONVERSATION_DAYS} days."
+        return "\n\n".join(self.exchange(e) for e in found[:CONVERSATIONS_SHOWN])
+
+    @staticmethod
+    def exchange(e: Exchange) -> str:
+        lines = [f"{e.when:%A %-d %B, %H:%M}" + (f", in {e.project}" if e.project else ""),
+                 f"  Asked: {short(e.question)}", f"  Answered: {short(e.said)}"]
+        if e.full:
+            lines.append(f"  In full: {short(e.full, CONVERSATION_TEXT)}")
+        return "\n".join(lines)
 
     async def list_jobs(self, given: dict[str, Any]) -> str:
         now = datetime.now().astimezone()

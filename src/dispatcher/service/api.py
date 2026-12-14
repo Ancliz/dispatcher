@@ -61,6 +61,7 @@ class Api:
         app.router.add_post("/announce", self.announce)
         app.router.add_post("/override", self.override)
         app.router.add_post("/voice", self.voice)
+        app.router.add_post("/conversations/local", self.local_turn)
         app.router.add_get(CLIP_PATH, self.listening)
 
     async def health(self, request: web.Request) -> web.Response:
@@ -176,6 +177,23 @@ class Api:
             return error(f"'action' must be one of {', '.join(voice.actions)}", 400)
         speech, note = await voice.act(action, body)
         return web.json_response({"speech": speech, **({"note": note} if note else {})})
+
+    async def local_turn(self, request: web.Request) -> web.Response:
+        """A turn the local language model finished, from ollama-primer: {"question", "reply", "tools"
+        (the names of the tools it called on the way), "turn" (1 for the first in Home Assistant's
+        conversation)}. Added to the day's conversation log if it's an answer; the reply says whether."""
+        body = await json_body(request)
+        if body is None:
+            return error("the request body must be a JSON object", 400)
+        question, reply, tools, turn = body.get("question"), body.get("reply"), body.get("tools", []), body.get("turn", 1)
+        if not isinstance(question, str) or not question.strip() or not isinstance(reply, str) or not reply.strip():
+            return error("'question' and 'reply' must be non-empty strings", 400)
+        if not isinstance(tools, list) or not all(isinstance(t, str) for t in cast(list[Any], tools)):
+            return error("'tools' must be a list of tool names", 400)
+        if not isinstance(turn, int) or isinstance(turn, bool) or turn < 1:
+            return error("'turn' must be a whole number from 1", 400)
+        outcome = self.dispatcher.local.add(question.strip(), reply.strip(), cast(list[str], tools), turn)
+        return web.json_response({"outcome": outcome})
 
     async def listening(self, request: web.Request) -> web.Response:
         """The clip a satellite plays before it listens again, in conversation mode."""

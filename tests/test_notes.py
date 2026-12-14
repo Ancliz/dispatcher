@@ -9,7 +9,7 @@ import pytest
 
 from dispatcher.notes import NotesError
 from dispatcher.notes.brief import DECISION_CHARS, Brief, brief
-from dispatcher.notes.conversations import write_exchange
+from dispatcher.notes.conversations import Exchange, read_exchanges, write_exchange, write_local_exchange
 from dispatcher.notes.decisions import link_decisions, parse_decision
 from dispatcher.notes.hook import check
 from dispatcher.notes.index import Hit, Index, search_query
@@ -256,6 +256,67 @@ Proposed [decision 0003](../decisions/0003-move-backups.md), for review.
 **Claude:** Tonight."""
     assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n")
     assert store.projects() == ["garden", "homelab"]  # the log folders aren't projects
+
+
+def test_the_local_model_s_answers_go_in_the_log_beside_claude_s(store, tmp_path):
+    at = lambda h, m: datetime(2026, 12, 5, h, m)
+    write_exchange(store, at(9, 0), 31, None, "what is a vlan", "A separate network.", "")
+    write_local_exchange(store, at(9, 5), None, "diagnose yourself", "I'm fine.\n\nThe cache is warm.", False)
+    write_local_exchange(store, at(9, 6), None, "are you sure", "Yes.", True)
+    write_exchange(store, at(9, 7), 31, None, "and a subnet", "A range of addresses.", "")
+    write_local_exchange(store, at(9, 8), None, "hello", "Hi.", True)  # the last heading isn't local
+    write_local_exchange(store, at(9, 9), None, "new one", "Sure.", False)
+    assert (tmp_path / "notes" / "conversations" / "2026-12-05.md").read_text() == """\
+# Conversations, Saturday 5 December 2026
+
+## 09:00 · conversation 31
+
+**You:** what is a vlan
+
+**Claude:** A separate network.
+
+## 09:05 · local conversation
+
+**You:** diagnose yourself
+
+**Local model:** I'm fine. The cache is warm.
+
+**You, 09:06:** are you sure
+
+**Local model:** Yes.
+
+## 09:07 · conversation 31
+
+**You:** and a subnet
+
+**Claude:** A range of addresses.
+
+## 09:08 · local conversation
+
+**You:** hello
+
+**Local model:** Hi.
+
+## 09:09 · local conversation
+
+**You:** new one
+
+**Local model:** Sure."""
+
+
+def test_the_logs_are_read_back_as_exchanges(store):
+    at = lambda d, h, m: datetime(2026, 12, d, h, m)
+    write_exchange(store, at(4, 9, 0), 30, None, "too old", "Yes.", "")
+    write_exchange(store, at(5, 9, 0), 31, "homelab", "should backups move", "Yes, to <HOST-1>.",
+                   "## Why\n\nIt has room.\n\n> quoted", proposed="0004-move.md")
+    write_exchange(store, at(5, 9, 1), 31, "homelab", "when", "Tonight.", "")
+    write_local_exchange(store, at(6, 8, 0), None, "diagnose yourself", "I'm fine.", False)
+    assert read_exchanges(store, date(2026, 12, 5)) == [
+        Exchange(at(5, 9, 0), "homelab", "should backups move", "Claude", "Yes, to <HOST-1>.",
+                 "## Why\n\nIt has room.\n\n> quoted"),
+        Exchange(at(5, 9, 1), "homelab", "when", "Claude", "Tonight.", ""),
+        Exchange(at(6, 8, 0), None, "diagnose yourself", "Local model", "I'm fine.", "")
+    ]
 
 
 def test_a_conversation_log_needs_the_notes_repo(tmp_path):
