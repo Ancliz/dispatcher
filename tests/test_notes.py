@@ -387,3 +387,9 @@ def test_session_notes_need_a_project(store):
 def test_a_revised_state_replaces_the_old(store):
     store.write_state("garden", "# Garden\n\nBeds are mulched.\n\n")
     assert store.state("garden") == "# Garden\n\nBeds are mulched."
+
+
+def test_a_session_in_no_project_is_noted_at_the_top(store):
+    name = store.write_session(None, datetime(2026, 12, 14, 9, 5), "Odd job", "# Odd job")
+    assert (Path(store.root) / "sessions" / name).read_text() == "# Odd job"
+    assert "sessions" not in store.projects()

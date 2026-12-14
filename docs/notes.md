@@ -6,6 +6,7 @@ A separate git repo, `memory/` beside this project by default, holds what Claude
     <project>/decisions/NNNN-slug.md         one decision each, with YAML frontmatter
     <project>/conversations/YYYY-MM-DD.md    what was asked and answered in the project each day
     <project>/sessions/YYYY-MM-DD-HHMM-slug.md   a working session with Claude Code, summed up when it closed
+    sessions/YYYY-MM-DD-HHMM-slug.md             the same for a session in no project
     conversations/YYYY-MM-DD.md              the same for questions in no project
 
 A project is a top-level folder with a `state.md` or a `decisions` folder, so other folders, such as

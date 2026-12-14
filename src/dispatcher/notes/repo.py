@@ -60,7 +60,7 @@ class Notes:
             return []
         except OSError as err:
             raise NotesError(f"cannot read {self.root}: {err.strerror}") from None
-        return sorted(n for n in names if PROJECT_NAME.fullmatch(n) and n != CONVERSATIONS
+        return sorted(n for n in names if PROJECT_NAME.fullmatch(n) and n not in (CONVERSATIONS, SESSIONS)
                       and (os.path.isfile(os.path.join(self.root, n, "state.md"))
                            or os.path.isdir(os.path.join(self.root, n, "decisions"))))
 
@@ -183,11 +183,16 @@ class Notes:
                  extra={"event": "memory_proposed", "project": project, "decision": name, "supersedes": replaced})
         return name
 
-    def write_session(self, project: str, when: datetime, heading: str, text: str) -> str:
-        """Write a session's note as <project>/sessions/YYYY-MM-DD-HHMM-slug.md, and return its file
-        name. `text` is the whole note, and must be redacted. Raises NotesError."""
-        self.check_project(project)
-        folder = os.path.join(self.root, project, SESSIONS)
+    def write_session(self, project: str | None, when: datetime, heading: str, text: str) -> str:
+        """Write a session's note as <project>/sessions/YYYY-MM-DD-HHMM-slug.md, or sessions/... for
+        one in no project, and return its file name. `text` is the whole note, and must be redacted.
+        Raises NotesError."""
+        if project is not None:
+            self.check_project(project)
+        elif not self.exists():
+            raise NotesError(f"there's no notes repo at {self.root}")
+        where = f"{project}/{SESSIONS}" if project else SESSIONS
+        folder = os.path.join(self.root, *where.split("/"))
         base = f"{when:%Y-%m-%d-%H%M}-{slug(heading) or 'session'}"
         try:
             os.makedirs(folder, exist_ok=True)
@@ -202,8 +207,8 @@ class Notes:
             else:
                 raise NotesError(f"there are too many sessions called {base}")
         except OSError as err:
-            raise NotesError(f"cannot write {project}/{SESSIONS}/{base}: {err.strerror}") from None
-        log.info("wrote %s/%s/%s", project, SESSIONS, name,
+            raise NotesError(f"cannot write {where}/{base}: {err.strerror}") from None
+        log.info("wrote %s/%s", where, name,
                  extra={"event": "session_noted", "project": project, "file": name})
         return name
 
