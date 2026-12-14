@@ -31,6 +31,9 @@ import yaml
 HERE = Path(__file__).resolve().parent
 PACKAGE = HERE.parent / "homeassistant" / "config" / "packages" / "claude.yaml"
 HA_TEXT = "You ARE equipped"  # where Home Assistant's own instructions start
+# Marks these requests as tests, so ollama-primer doesn't tell the dispatcher the turns, which would log
+# them in the notes as conversations
+HEADERS = {"Content-Type": "application/json", "X-Route-Check": "1"}
 
 
 def package_scripts():
@@ -137,7 +140,7 @@ def main():
                 **({} if args.temperature is None else {"temperature": args.temperature})}}
         start = time.perf_counter()
         request = urllib.request.Request(args.ollama + "/api/chat", json.dumps(body).encode(),
-                                         {"Content-Type": "application/json"})
+                                         HEADERS)
         with urllib.request.urlopen(request, timeout=180) as r:
             reply = json.load(r)
         seconds = time.perf_counter() - start
@@ -147,7 +150,7 @@ def main():
             messages += [reply["message"], {"role": "tool", "tool_name": reply["message"]["tool_calls"][0]["function"]["name"],
                                             "content": json.dumps({"success": True, "result": json.loads(args.result)})}]
             request = urllib.request.Request(args.ollama + "/api/chat", json.dumps({**body, "messages": messages}).encode(),
-                                             {"Content-Type": "application/json"})
+                                             HEADERS)
             with urllib.request.urlopen(request, timeout=180) as r:
                 next_message = json.load(r)["message"]
             replies += 1
