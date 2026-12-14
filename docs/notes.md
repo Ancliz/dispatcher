@@ -83,6 +83,20 @@ logs. It's rebuilt from the files whenever any of them is added, removed or edit
 deleted at any time. A malformed decision stops the index being rebuilt, and the error names the
 file.
 
+Search matches words and meaning. The words are SQLite's full-text search, ranked by BM25 with a
+title's words counting three times. The meaning comes from a small embedding model,
+bge-small-en-v1.5, which runs on this machine's CPU through fastembed: each note is turned into a
+vector, and so is the search, so "the fish tank light" finds a note about the aquarium lamp. Only
+the redacted notes are embedded, and nothing leaves the house. The two rankings are merged by
+reciprocal rank fusion, so a note found both ways comes first. A note found by meaning alone must
+be at least 0.6 similar, which keeps small talk out (measured: paraphrases scored 0.62 to 0.81, small
+talk 0.48 to 0.56). A search takes a few milliseconds. Vectors are cached in `data/embeddings.db` by
+text, so a rebuild embeds only notes that changed; the first build of 53 notes took about 5 s.
+
+The image has the model (about 280 MB with its runtime) and never downloads it. Outside the image,
+it's downloaded once to `DISPATCH_MODELS` (`data/models`). `DISPATCH_EMBEDDINGS=0` searches by words
+alone, and so does a model that can't load, with one warning in the log.
+
 Each note has an id, which is where it is in the repo without `.md`, so it's also what a link
 points at: `homelab/state`, `homelab/decisions/0003-move-backups`,
 `homelab/sessions/2026-12-14-1030-slow-backups`, and for one exchange,

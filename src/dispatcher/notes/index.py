@@ -1,11 +1,18 @@
-"""Index: the full-text index of every note (see memory.py), in the dispatcher's data folder. It's
-built from the notes, which are the truth, and rebuilt whenever any of them changes."""
+"""Index: the index of every note (see memory.py), in the dispatcher's data folder. It's built from the
+notes, which are the truth, and rebuilt whenever any of them changes.
 
-import logging, os, sqlite3, time
+A search matches words (SQLite's full-text search, ranked by BM25) and, with an embedder, meaning (see
+embeddings.py): the two rankings are merged by reciprocal rank fusion, so a note found both ways comes
+first, and one that only means the same thing is still found."""
+
+import logging, os, sqlite3, threading, time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
 
+import numpy as np
+
+from dispatcher.notes.embeddings import Cache, Embedder, EmbeddingError
 from dispatcher.notes.inference import STOP_WORDS, WORD
 from dispatcher.notes.memory import Item, items
 from dispatcher.notes.repo import Notes
@@ -20,12 +27,20 @@ CREATE VIRTUAL TABLE memory USING fts5(
     title, body, kind UNINDEXED, id UNINDEXED, project UNINDEXED, at UNINDEXED, status UNINDEXED,
     tokenize = 'unicode61'
 );
+CREATE TABLE vectors (id TEXT PRIMARY KEY, vec BLOB NOT NULL);
 CREATE TABLE built (signature TEXT NOT NULL)
 """
 
 COLUMNS = "kind, id, project, at, title, body, status"
 # A title's words count for this many of the body's
 TITLE_WEIGHT = 3.0
+# Each ranking, by words and by meaning, gives this many candidates to merge
+CANDIDATES = 50
+# Reciprocal rank fusion's constant: a note's score is the sum of 1 / (RRF_K + its rank) in each ranking
+RRF_K = 60
+# A note found by meaning alone must be at least this similar (cosine). Measured with bge-small-en-v1.5
+# on 2026-12-15: paraphrases of a note scored 0.62 to 0.81, small talk 0.48 to 0.56
+MEANING_FLOOR = 0.6
 
 
 @dataclass(frozen=True)
@@ -50,33 +65,72 @@ def item(row: Sequence[str | None]) -> Item:
     return Item(kind or "", id or "", project or None, at or "", title or "", body or "", status or "")
 
 
-class Index:
-    """The index of the notes in `notes`, kept at `path`."""
+def note_text(i: Item) -> str:
+    """What's embedded for a note."""
+    return f"{i.title}\n\n{i.body}"
 
-    def __init__(self, notes: Notes, path: str):
+
+def fused(*rankings: list[str]) -> list[str]:
+    """Reciprocal rank fusion: the ids in any ranking, best first by the sum of 1 / (RRF_K + rank) over
+    the rankings. Ties keep the order they were first seen in, the first ranking first."""
+    scores: dict[str, float] = {}
+    for ranking in rankings:
+        for rank, id in enumerate(ranking, 1):
+            scores[id] = scores.get(id, 0.0) + 1 / (RRF_K + rank)
+    return sorted(scores, key=lambda id: -scores[id])
+
+
+class Index:
+    """The index of the notes in `notes`, kept at `path`. With `embedder`, notes are found by meaning
+    as well as words; its vectors are cached in embeddings.db beside the index. If it fails, the index
+    works by words alone until the service restarts, and says so once."""
+
+    def __init__(self, notes: Notes, path: str, embedder: Embedder | None = None):
         self.notes = notes
         self.path = path
+        self.embedder = embedder
+        self.cache = Cache(os.path.join(os.path.dirname(path) or ".", "embeddings.db"))
+        self.embedding_failed = False
+        # The service builds the index in a thread at start, while a search may come in
+        self.building = threading.Lock()
+
+    def meaning_model(self) -> str:
+        """The model whose vectors the index should have, or "none"."""
+        return self.embedder.name if self.embedder is not None and not self.embedding_failed else "none"
+
+    def embedding_broke(self, err: EmbeddingError) -> None:
+        if not self.embedding_failed:
+            log.warning("searching the notes by words only: %s", err, extra={"event": "embeddings_failed", "reason": str(err)})
+        self.embedding_failed = True
 
     def connect(self) -> sqlite3.Connection:
         """The index, rebuilt first if any note changed since it was built. Raises NotesError if a
         decision is malformed; the old index is kept until it's fixed."""
-        signature = f"{SCHEMA_VERSION}\n{self.notes.memory_signature()}"
-        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
-        db = sqlite3.connect(self.path)
-        try:
-            built = db.execute("SELECT signature FROM built").fetchone()
-        except sqlite3.Error:
-            built = None
-        if built is not None and built[0] == signature:
-            return db
-        db.close()
-        self.rebuild(signature)
-        return sqlite3.connect(self.path)
+        with self.building:
+            signature = f"{SCHEMA_VERSION}\n{self.meaning_model()}\n{self.notes.memory_signature()}"
+            os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+            db = sqlite3.connect(self.path)
+            try:
+                built = db.execute("SELECT signature FROM built").fetchone()
+            except sqlite3.Error:
+                built = None
+            if built is not None and built[0] == signature:
+                return db
+            db.close()
+            self.rebuild(signature)
+            return sqlite3.connect(self.path)
 
     def rebuild(self, signature: str) -> None:
         """Build the index from scratch, in a new file swapped in at the end."""
         began = time.monotonic()
         everything = items(self.notes)
+        vectors: list[bytes] = []
+        if self.embedder is not None and not self.embedding_failed:
+            try:
+                vectors = [v.astype(np.float32).tobytes() for v in self.cache.vectors(self.embedder, [note_text(i) for i in everything])]
+            except EmbeddingError as err:
+                self.embedding_broke(err)
+                signature = signature.replace(f"\n{self.embedder.name}\n", "\nnone\n", 1)
         os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
         temp = self.path + ".tmp"
         if os.path.exists(temp):
@@ -86,6 +140,9 @@ class Index:
             db.executescript(INDEX_SCHEMA)
             db.executemany(f"INSERT INTO memory ({COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)",
                            [(i.kind, i.id, i.project, i.at, i.title, i.body, i.status) for i in everything])
+            if vectors:
+                db.executemany("INSERT OR REPLACE INTO vectors (id, vec) VALUES (?, ?)",
+                               [(i.id, v) for i, v in zip(everything, vectors)])
             db.execute("INSERT INTO built (signature) VALUES (?)", [signature])
             db.commit()
         finally:
@@ -124,16 +181,12 @@ class Index:
 
     def find(self, text: str = "", project: str | None = None, kinds: Sequence[str] = (), since: date | None = None,
              until: date | None = None, limit: int = 8, superseded: bool = False) -> list[Item]:
-        """The notes that best match `text`, best first; or without words, the newest first. Only in
-        `project` if given, of `kinds` if given, and dated from `since` to `until`, both included.
-        Superseded decisions are left out unless `superseded`. `text` should be redacted, like the
-        notes, so placeholders match."""
+        """The notes that best match `text`, by words and meaning, best first; or without words, the
+        newest first. Only in `project` if given, of `kinds` if given, and dated from `since` to
+        `until`, both included. Superseded decisions are left out unless `superseded`. `text` should be
+        redacted, like the notes, so placeholders match."""
         where: list[str] = []
         given: list[object] = []
-        query = search_query(text)
-        if query is not None:
-            where.append("memory MATCH ?")
-            given.append(query)
         if project is not None:
             where.append("project = ?")
             given.append(project)
@@ -148,17 +201,57 @@ class Index:
             given.append(until.isoformat())
         if not superseded:
             where.append("NOT (kind = 'decision' AND status = 'superseded')")
-        order = f"bm25(memory, {TITLE_WEIGHT}, 1.0)" if query is not None else "at DESC"
+        query = search_query(text)
+        meant: list[str] = []
         db = self.connect()
         try:
-            rows = db.execute(f"SELECT {COLUMNS} FROM memory WHERE {' AND '.join(where) or '1'} ORDER BY {order} LIMIT ?",
-                              [*given, limit]).fetchall()
+            if query is None:
+                rows = db.execute(f"SELECT {COLUMNS} FROM memory WHERE {' AND '.join(where) or '1'} ORDER BY at DESC LIMIT ?",
+                                  [*given, limit]).fetchall()
+                found = [item(row) for row in rows]
+            else:
+                worded = [r[0] for r in db.execute(
+                    f"SELECT id FROM memory WHERE {' AND '.join(['memory MATCH ?', *where])} "
+                    f"ORDER BY bm25(memory, {TITLE_WEIGHT}, 1.0) LIMIT ?", [query, *given, CANDIDATES]).fetchall()]
+                meant = self.by_meaning(db, text, where, given)
+                found = self.fetch(db, fused(worded, meant)[:limit])
         finally:
             db.close()
-        found = [item(row) for row in rows]
         log.info("found %d note(s)", len(found),
-                 extra={"event": "memory_searched", "project": project, "hits": len(found), "words": query is not None})
+                 extra={"event": "memory_searched", "project": project, "hits": len(found), "words": query is not None,
+                        "by_meaning": len(meant)})
         return found
+
+    def by_meaning(self, db: sqlite3.Connection, text: str, where: list[str], given: list[object]) -> list[str]:
+        """The ids of the notes most like `text` in meaning, at least MEANING_FLOOR, best first; none
+        without an embedder."""
+        if self.embedder is None or self.embedding_failed:
+            return []
+        # Only id is in both tables, and no filter uses it, so the filters need no table names
+        rows = db.execute(f"SELECT m.id, v.vec FROM memory m JOIN vectors v ON v.id = m.id WHERE {' AND '.join(where) or '1'}",
+                          given).fetchall()
+        if not rows:
+            return []
+        try:
+            wanted = self.embedder.query(text)
+        except EmbeddingError as err:
+            self.embedding_broke(err)
+            return []
+        ids = [r[0] for r in rows]
+        matrix = np.stack([np.frombuffer(r[1], dtype=np.float32) for r in rows])
+        if matrix.shape[1] != wanted.shape[0]:
+            return []  # vectors from another model; the next rebuild replaces them
+        scores = matrix @ wanted
+        ranked = sorted((i for i in range(len(ids)) if scores[i] >= MEANING_FLOOR), key=lambda i: -float(scores[i]))
+        return [ids[i] for i in ranked[:CANDIDATES]]
+
+    def fetch(self, db: sqlite3.Connection, ids: list[str]) -> list[Item]:
+        """The notes with these ids, in this order."""
+        if not ids:
+            return []
+        rows = db.execute(f"SELECT {COLUMNS} FROM memory WHERE id IN ({', '.join('?' for _ in ids)})", ids).fetchall()
+        by_id = {row[1]: item(row) for row in rows}
+        return [by_id[i] for i in ids if i in by_id]
 
     def get(self, id: str) -> Item | None:
         """The note with this id, or None."""

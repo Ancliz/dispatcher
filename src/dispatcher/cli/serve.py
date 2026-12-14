@@ -67,6 +67,14 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
                    help="Prometheus, for the local model's monitoring tools; empty for none")
     p.add_argument("--loki-url", default=env("DISPATCH_LOKI_URL", ""),
                    help="Loki, for the local model's log tools; empty for none")
+    p.add_argument("--no-embeddings", dest="embeddings", action="store_false",
+                   default=env("DISPATCH_EMBEDDINGS", "1").lower() not in ("0", "false", "no", "off"),
+                   help="search the notes by words only, without the embedding model that finds them by meaning")
+    p.add_argument("--models", default=env("DISPATCH_MODELS", os.path.join(d.data, "models")),
+                   help="where the embedding model is kept; it's downloaded there on first use unless --models-offline")
+    p.add_argument("--models-offline", action="store_true",
+                   default=env("DISPATCH_MODELS_OFFLINE", "0").lower() in ("1", "true", "yes", "on"),
+                   help="only use a model already in --models, never download one (the image has it)")
     p.add_argument("--plugins", type=names, default=names(env("DISPATCH_PLUGINS", "")),
                    help="Python modules to load as plugins, comma-separated (see docs/plugins.md)")
     p.set_defaults(run=run, ha_url=d.ha_url, ha_token=d.ha_token)

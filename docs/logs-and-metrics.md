@@ -69,7 +69,10 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `project_restored` | info | `option`: put back after Home Assistant reset the dropdown |
 | `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `seconds`: the notes index was rebuilt; never the notes |
 | `notes_searched` | info | `project`, `hits`: a brief's decisions were searched; never what was searched for |
-| `memory_searched` | info | `project`, `hits`, `words` (whether words were given): the memory was searched or listed; never what for |
+| `memory_searched` | info | `project`, `hits`, `words` (whether words were given), `by_meaning` (notes the embedding model found): the memory was searched or listed; never what for |
+| `embeddings_loaded` | info | `model`, `seconds`: the embedding model loaded |
+| `embeddings_failed` | warning | `reason`: the embedding model can't load or run, so the notes are searched by words alone until a restart; logged once |
+| `notes_embedded` | info | `made`, `cached`: notes embedded while the index was rebuilt, and those whose vectors were cached |
 | `project_inferred` | info | `project` (or none), `why` (named, notes, continued or ambiguous), `candidates`: Automatic chose a project, or found it ambiguous; never the question |
 | `unknown_project` | info | A project was asked for by voice that isn't in the notes |
 | `project_made` | info | `project`: a project was made by voice |

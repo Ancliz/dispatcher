@@ -7,6 +7,7 @@ from dispatcher.claude.prompt import Route
 from dispatcher.house.house import House
 from dispatcher.jobs.kinds import echo
 from dispatcher.jobs.store import Jobs, now_iso
+from dispatcher.notes.embeddings import EmbeddingError, FastEmbedder
 from dispatcher.notes.index import Index
 from dispatcher.notes.repo import Notes
 from dispatcher.plugins.context import Context
@@ -57,7 +58,11 @@ class Dispatcher:
                      f"up to {route.search_uses} web search(es)" if route.search_uses > 0 else "no web search")
 
         self.notes = Notes(args.notes)
-        self.index = Index(self.notes, os.path.join(args.data, "notes.db"))
+        self.embedder = FastEmbedder(args.models, offline=args.models_offline) if args.embeddings else None
+        if self.embedder is None:
+            log.info("searching the notes by words only: DISPATCH_EMBEDDINGS is off")
+        self.index = Index(self.notes, os.path.join(args.data, "notes.db"), self.embedder)
+        self.embedding: asyncio.Task[None] | None = None
         # The kinds and the finished jobs' announcer need the store, so they're given to it once made
         self.jobs = Jobs(os.path.join(args.data, "jobs.db"), {}, args.concurrency)
         self.house = House(args, self.jobs, self.notes.projects)
@@ -111,6 +116,8 @@ class Dispatcher:
         """Start the workers and the plugins, and follow Home Assistant and learn its names, if HA_URL and
         HA_TOKEN are set."""
         self.jobs.start()
+        if self.embedder is not None:
+            self.embedding = asyncio.create_task(self.load_embedder(self.embedder), name="embedder")
         await self.plugins.start()
         if not (self.args.ha_url and self.args.ha_token):
             log.info("not learning names from Home Assistant or announcing: HA_URL and HA_TOKEN aren't both set")
@@ -121,7 +128,21 @@ class Dispatcher:
             self.learning = asyncio.create_task(self.learner.run(), name="learner")
         self.house.start()
 
+    async def load_embedder(self, embedder: FastEmbedder) -> None:
+        """Load the embedding model in a thread, so the first search doesn't wait for it, and build the
+        index with it. If it can't load, the notes are searched by words alone."""
+        try:
+            await asyncio.to_thread(embedder.load)
+            await asyncio.to_thread(self.index.connect().close)
+        except EmbeddingError as err:
+            self.index.embedding_broke(err)
+        except Exception as err:  # a broken note is reported when it's searched
+            log.info("didn't build the notes index at start: %s", err, extra={"event": "notes_error", "reason": str(err)})
+
     async def stop(self) -> None:
+        if self.embedding:
+            self.embedding.cancel()
+            await asyncio.gather(self.embedding, return_exceptions=True)
         if self.learning:
             self.learning.cancel()
             await asyncio.gather(self.learning, return_exceptions=True)

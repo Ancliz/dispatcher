@@ -1,18 +1,21 @@
 """The notes repo: reading, searching, writing, briefing and checking it. Every name here is made up."""
 
-import os
+import logging, os, re
 from datetime import date, datetime
 from functools import partial
 from pathlib import Path
+from types import SimpleNamespace as NS
 
+import numpy as np
 import pytest
 
 from dispatcher.notes import NotesError
 from dispatcher.notes.brief import DECISION_CHARS, Brief, brief
 from dispatcher.notes.conversations import Exchange, read_exchanges, write_exchange, write_local_exchange
 from dispatcher.notes.decisions import link_decisions, parse_decision
+from dispatcher.notes.embeddings import EmbeddingError
 from dispatcher.notes.hook import check
-from dispatcher.notes.index import Hit, Index, search_query
+from dispatcher.notes.index import Hit, Index, fused, search_query
 from dispatcher.notes.inference import Inference, infer, named, words
 from dispatcher.notes.repo import Notes, project_folder
 from dispatcher.privacy.gateway import PrivacyGateway
@@ -207,6 +210,116 @@ def test_an_index_from_an_older_version_is_rebuilt(store, index):
     db.commit()
     db.close()
     assert len(index.search("homelab", "backups")) == 1
+
+
+# Searching by meaning
+
+class FakeEmbedder:
+    """Means by concepts: words in the same group mean the same thing. Counts what it embeds, and can
+    be made to fail."""
+    name = "fake-model"
+    GROUPS = [{"fish", "aquarium", "tank", "zebrafish"}, {"lamp", "light", "lights"}, {"backups", "backup", "copy", "copies"},
+              {"water", "watering", "irrigation", "drip"}]
+
+    def __init__(self):
+        self.embedded = 0
+        self.broken = False
+
+    def vector(self, text):
+        words = set(re.findall(r"[a-z]+", text.lower()))
+        v = np.array([len(words & g) for g in self.GROUPS], dtype=np.float32)
+        n = np.linalg.norm(v)
+        return v / n if n else v
+
+    def documents(self, texts):
+        if self.broken:
+            raise EmbeddingError("fake-model is broken")
+        self.embedded += len(texts)
+        return np.stack([self.vector(t) for t in texts])
+
+    def query(self, text):
+        if self.broken:
+            raise EmbeddingError("fake-model is broken")
+        return self.vector(text)
+
+
+@pytest.fixture
+def meaning(store, tmp_path):
+    root = Path(store.root)
+    write(root, "sessions/2026-12-13-0900-aquarium.md", "# Aquarium lamp\n\nA timer turns it on at nine.")
+    write(root, "garden/decisions/0002-water.md", decision("garden", "Soak the beds", body="Irrigation at dawn."))
+    embedder = FakeEmbedder()
+    return NS(index=Index(store, str(tmp_path / "data" / "notes.db"), embedder), embedder=embedder, root=root)
+
+
+def test_a_note_is_found_by_meaning_without_a_word_in_common(meaning):
+    # No note has "fish" or "lights"; the aquarium lamp means the same
+    assert [i.id for i in meaning.index.find("that thing about the fish and its lights")] == ["sessions/2026-12-13-0900-aquarium"]
+    assert meaning.index.find("the zebras", kinds=["session"]) == []  # nothing like it in meaning
+
+
+def test_a_note_found_by_words_and_meaning_comes_first(meaning):
+    write(meaning.root, "garden/decisions/0003-aquarium.md", decision("garden", "Fish need clean water", body="Change it weekly."))
+    found = [i.id for i in meaning.index.find("irrigation watering")]
+    # Both drip decisions have "irrigation" and mean watering; the aquarium's only means it
+    assert set(found[:2]) == {"garden/decisions/0001-drip-backups", "garden/decisions/0002-water"}
+    assert found[2:] == ["garden/decisions/0003-aquarium"]
+
+
+def test_meaning_keeps_to_the_filters(meaning):
+    assert meaning.index.find("fish and its lights", kinds=["decision"]) == []
+    assert meaning.index.find("fish and its lights", project="garden") == []
+    assert meaning.index.find("fish and its lights", since=date(2026, 12, 14)) == []
+    assert len(meaning.index.find("fish and its lights", until=date(2026, 12, 13))) == 1
+
+
+def test_only_changed_notes_are_embedded_again(meaning):
+    meaning.index.find("backups")
+    first = meaning.embedder.embedded
+    assert first > 0
+    write(meaning.root, "garden/decisions/0003-copies.md", decision("garden", "Copies of the seed list"))
+    meaning.index.find("backups")
+    assert meaning.embedder.embedded == first + 1
+    os.remove(meaning.index.path)  # the index can go; the cache keeps the vectors
+    meaning.index.find("backups")
+    assert meaning.embedder.embedded == first + 1
+
+
+def test_a_broken_model_leaves_search_by_words(meaning, caplog):
+    meaning.embedder.broken = True
+    with caplog.at_level(logging.WARNING):
+        assert [i.id for i in meaning.index.find("aquarium")] == ["sessions/2026-12-13-0900-aquarium"]
+        assert meaning.index.find("fish and its lights") == []
+        meaning.index.find("aquarium")
+    assert [r.message for r in caplog.records if getattr(r, "event", None) == "embeddings_failed"] == [
+        "searching the notes by words only: fake-model is broken"]
+
+
+def test_a_broken_vector_cache_leaves_search_by_words(meaning, caplog):
+    Path(meaning.index.cache.path).parent.mkdir(parents=True, exist_ok=True)
+    Path(meaning.index.cache.path).write_text("not a database")
+    with caplog.at_level(logging.WARNING):
+        assert [i.id for i in meaning.index.find("aquarium")] == ["sessions/2026-12-13-0900-aquarium"]
+    assert [r.event for r in caplog.records if getattr(r, "event", None)] == ["embeddings_failed"]
+    assert "cannot use the vector cache" in caplog.records[0].message
+
+
+def test_turning_meaning_on_rebuilds_the_index_with_vectors(store, meaning, tmp_path):
+    path = str(tmp_path / "data" / "notes.db")
+    assert Index(store, path).find("fish and its lights") == []
+    assert len(Index(store, path, meaning.embedder).find("fish and its lights")) == 1
+
+
+def test_the_image_has_the_model_the_code_loads():
+    from dispatcher.notes.embeddings import MODEL
+    dockerfile = (Path(__file__).parent.parent / "Dockerfile").read_text()
+    assert f"TextEmbedding('{MODEL}'" in dockerfile and "DISPATCH_MODELS_OFFLINE=1" in dockerfile
+
+
+def test_rankings_are_fused_by_reciprocal_rank():
+    assert fused(["a", "b", "c"], ["c", "d"]) == ["c", "a", "b", "d"]
+    assert fused(["a", "b"], []) == ["a", "b"]
+    assert fused() == []
 
 
 # Checking for real names
