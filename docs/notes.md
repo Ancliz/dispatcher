@@ -109,7 +109,8 @@ doesn't warn about architecture terms there, since each was approved when it was
 local model's, never left the house). House commands aren't logged. `DISPATCH_CONVERSATIONS=0` turns
 the logs off.
 
-The logs are read back by the local model's `search_conversations` tool, with the real names put
+The logs, like every other note, are read back by the local model's `search_memory` and
+`read_memory` tools, with the real names put
 back, so either model's earlier answers can be found. They're still never given to Claude.
 
 ## Session notes

@@ -208,60 +208,68 @@ script:
       - stop: Done
         response_variable: result
 
-  search_decisions:
-    alias: Search a project's decisions
+  search_memory:
+    alias: Search the memory
     description: >-
-      Finds what was decided about something in a project.
+      Searches the shared memory: decisions, project states, work sessions, and what was asked and
+      answered before. Call it whenever the user refers to something from before, or asks what was
+      decided, said or done.
     icon: mdi:text-search
     mode: parallel
     fields:
-      project:
-        description: The project's name, as the user said it.
-        required: true
-        selector:
-          text:
       query:
-        description: What was decided about, in a few words.
-        required: true
-        selector:
-          text:
-    sequence:
-      - action: script.claude_voice
-        data:
-          body:
-            action: tool
-            tool: search_decisions
-            input:
-              project: "{{ project }}"
-              query: "{{ query }}"
-        response_variable: result
-      - stop: Done
-        response_variable: result
-
-  search_conversations:
-    alias: Search earlier conversations
-    description: >-
-      Finds earlier questions and answers from the last month that match some words, or the latest.
-      Call it when the user refers back to something said before.
-    icon: mdi:history
-    mode: parallel
-    fields:
-      query:
-        description: What it was about, in a few words, with other words for the same thing. Leave it out for the latest.
+        description: What to look for, with other words for the same thing. Leave it out for the newest.
         selector:
           text:
       project:
         description: Only this project. Leave it out for all.
         selector:
           text:
+      kind:
+        description: Only decision, conversation, session or state notes. Leave it out for all.
+        selector:
+          text:
+      since:
+        description: Only notes from this date, as 2026-12-15.
+        selector:
+          text:
+      until:
+        description: Only notes up to this date, as 2026-12-15.
+        selector:
+          text:
     sequence:
       - action: script.claude_voice
         data:
           body:
             action: tool
-            tool: search_conversations
+            tool: search_memory
             input: >-
-              {{ {'query': query | default(''), 'project': project | default('')} }}
+              {{ {'query': query | default(''), 'project': project | default(''), 'kind': kind | default(''),
+                  'since': since | default(''), 'until': until | default('')} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  read_memory:
+    alias: Read a memory note
+    description: >-
+      Reads one note in full by the id search_memory gave, or everything asked and answered on one day.
+    icon: mdi:text-box-outline
+    mode: parallel
+    fields:
+      id:
+        description: The note's id from search_memory, or a date as 2026-12-15.
+        required: true
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: read_memory
+            input:
+              id: "{{ id }}"
         response_variable: result
       - stop: Done
         response_variable: result

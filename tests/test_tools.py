@@ -4,7 +4,7 @@ Every name here is made up."""
 # pyright: reportOptionalSubscript=false, reportOptionalMemberAccess=false, reportAttributeAccessIssue=false, reportArgumentType=false
 
 import asyncio, logging
-from datetime import datetime, timedelta
+from datetime import datetime
 from types import SimpleNamespace as NS
 
 import pytest
@@ -114,7 +114,7 @@ def use(box, name, **given):
 
 
 def test_every_tool_is_offered(box):
-    assert box.toolbox.names() == {"list_projects", "read_project", "search_decisions", "search_conversations",
+    assert box.toolbox.names() == {"list_projects", "read_project", "search_memory", "read_memory",
                                    "list_jobs", "cancel_job",
                                    "where_answers_go", "send_answers_to"}
 
@@ -192,38 +192,48 @@ def test_an_unknown_project_says_which_there_are(box):
         use(box, "read_project", project="attic")
 
 
-def test_search_decisions_by_real_names(box):
-    found = use(box, "search_decisions", project="homelab", query="when do backups go to fileserver")
-    assert found.startswith("## 0001-nightly-backups: Back up nightly (2026-12-04)")
-    assert "to fileserver." in found and "Weekly" not in found  # superseded decisions aren't searched
-    assert use(box, "search_decisions", project="garden", query="tomatoes") == "No accepted decision in garden matches that."
+def test_search_memory_finds_every_kind_of_note_with_real_names(box, tmp_path):
+    notes = Notes(str(tmp_path / "notes"))
+    write_exchange(notes, datetime(2026, 12, 14, 9, 5), 2, "homelab", "why are backups to <HOST-1> slow",
+                   "The disk is full.", "The disk on <HOST-1> is 95% full.")
+    write_local_exchange(notes, datetime(2026, 12, 15, 20, 0), None, "what is a zebrafish", "A small striped fish.", False)
+
+    found = use(box, "search_memory", query="when do backups go to fileserver")
+    assert "homelab/decisions/0001-nightly-backups (decision, accepted, Friday 4 December 2026, in homelab)\n" \
+           "  Back up nightly\n  Backups run at two in the morning to fileserver." in found
+    assert "homelab/conversations/2026-12-14#e0905 (asked, and Claude answered, Monday 14 December 2026, 09:05, " \
+           "in homelab)\n  why are backups to fileserver slow\n  The disk is full. The disk on fileserver is 95% full." in found
+    assert "homelab/state (" in found and "Weekly" not in found  # superseded decisions aren't searched
+    assert "<HOST-1>" not in found
+
+    assert use(box, "search_memory", query="backups", kind="decisions").count("(decision,") == 1
+    assert use(box, "search_memory", query="backups", kind="conversation").count("(asked,") == 1
+    assert use(box, "search_memory", kind="conversation", project="homelab").count("(asked,") == 1
+    assert use(box, "search_memory", kind="conversation", since="2026-12-15").startswith(
+        "conversations/2026-12-15#e2000 (asked, and Local model answered")
+    assert use(box, "search_memory", query="zebras") == "Nothing in the memory matches that."
+    assert use(box, "search_memory", project="garden", kind="session") == "There's nothing in the memory for that."
+    with pytest.raises(ToolError, match="kind must be one of"):
+        use(box, "search_memory", kind="photos")
+    with pytest.raises(ToolError, match="give it as 2026-12-15"):
+        use(box, "search_memory", until="yesterday")
+
+
+def test_read_memory_by_id_or_day(box, tmp_path):
+    notes = Notes(str(tmp_path / "notes"))
+    write_exchange(notes, datetime(2026, 12, 14, 9, 5), 2, None, "is <HOST-1> up", "Yes.", "")
+    write_exchange(notes, datetime(2026, 12, 14, 9, 7), 2, None, "and the disks", "Fine.", "")
+    note = use(box, "read_memory", id="homelab/decisions/0001-nightly-backups.md")
+    assert note == ("homelab/decisions/0001-nightly-backups (decision, accepted, Friday 4 December 2026, in homelab)\n"
+                    "  Back up nightly\n  Backups run at two in the morning to fileserver.")
+    day = use(box, "read_memory", id="2026-12-14")
+    assert day.index("is fileserver up") < day.index("and the disks")
+    assert use(box, "read_memory", id="2026-12-13") == "Nothing was asked on Sunday 13 December 2026."
+    with pytest.raises(ToolError, match="no note homelab/nope; search_memory gives the ids"):
+        use(box, "read_memory", id="homelab/nope")
 
 
 # Jobs
-
-def test_search_conversations_finds_either_model_s_answers_with_real_names(box, tmp_path):
-    notes = Notes(str(tmp_path / "notes"))
-    now = datetime.now().replace(second=0, microsecond=0)
-    write_exchange(notes, now - timedelta(days=40), 1, None, "backups long ago", "Old.", "")
-    write_exchange(notes, now - timedelta(hours=2), 2, "homelab", "why are backups to <HOST-1> slow",
-                   "The disk is full.", "The disk on <HOST-1> is 95% full.")
-    write_local_exchange(notes, now - timedelta(hours=1), None, "diagnose yourself", "The cache is warm.", False)
-    write_local_exchange(notes, now, None, "tell me a joke", "No.", False)
-
-    latest = use(box, "search_conversations")
-    assert latest.index("tell me a joke") < latest.index("diagnose yourself") < latest.index("fileserver")
-    assert "long ago" not in latest and "<HOST-1>" not in latest
-    assert "  Answered: The disk is full.\n  In full: The disk on fileserver is 95% full." in latest
-
-    found = use(box, "search_conversations", query="the fileserver backups")
-    assert found.startswith(f"{now - timedelta(hours=2):%A %-d %B, %H:%M}, in homelab\n  Asked: why are backups to fileserver slow")
-    assert "joke" not in found
-    assert use(box, "search_conversations", query="diagnose").count("Asked:") == 1
-    assert use(box, "search_conversations", project="homelab").count("Asked:") == 1
-    assert use(box, "search_conversations", query="  ", project=" ").count("Asked:") == 3
-    assert use(box, "search_conversations", query="zebras") == "Nothing in the last 30 days matches that."
-    assert use(box, "search_conversations", project="garden") == "Nothing was asked in garden in the last 30 days."
-
 
 def test_list_jobs(box):
     jobs = box.jobs

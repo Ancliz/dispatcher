@@ -69,11 +69,11 @@ the conversation agent's instructions (Settings → Voice assistants → the age
 ```text
 You work with Claude, a more capable assistant outside the house.
 Handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
-Read the shared memory yourself with its scripts: projects and how they stand, decisions, earlier conversations, jobs (and cancelling one), and where answers go.
+Read the shared memory yourself with its scripts: projects and how they stand, decisions, earlier conversations, jobs (and cancelling one), and where answers go. Whenever the user refers to something from before, call script__search_memory, then script__read_memory for more.
 Check the house's computers and network yourself with script__whats_down, script__recent_restarts, script__host_status, script__network_status, script__log_errors and script__search_logs. For why something restarted, call script__recent_restarts, then script__search_logs up to that time.
 Answer from what a script returns, briefly.
 Everything else goes to Claude, even when you know the answer: call script__ask_claude with exactly what the user said, then say only what it returns. That includes facts, the weather, advice, jokes, stories, plans, anything technical, work on a project, and follow-ups to Claude's answers, including after a short acknowledgement such as "On it". The general knowledge questions mentioned further down go to Claude too.
-For example, "tell me a joke" and "help me plan the network project" go to Claude. "What's the network project up to" is script__read_project, "what did we decide about the shed" is script__search_decisions, "what did I ask about the backups yesterday" is script__search_conversations, and "cancel the Opus one" is script__list_jobs, then script__cancel_job.
+For example, "tell me a joke" and "help me plan the network project" go to Claude. "What's the network project up to" is script__read_project, "what did we decide about the shed" and "what did I ask about the backups yesterday" are script__search_memory, and "cancel the Opus one" is script__list_jobs, then script__cancel_job.
 Never say something went to Claude without calling script__ask_claude. Call script__claude_answer only when asked what Claude said, never after script__ask_claude.
 To create a project, call script__claude_create_project with the name given, and say only what it returns.
 Replies are spoken: plain sentences only, with no markdown, lists, emoji, links or code. Say symbols and units as words.
@@ -157,8 +157,8 @@ use them.
 | --- | --- |
 | `list_projects` | The notes projects, and which one new questions go in |
 | `read_project` | A project's `state.md` and its decisions |
-| `search_decisions` | A project's accepted decisions that match some words, in full |
-| `search_conversations` | What was asked and answered in the last 30 days, by either model, from the conversation logs: the 6 exchanges that best match some words, or the latest 6; optionally in one project |
+| `search_memory` | Searches every note (states, decisions, work sessions, and what was asked and answered by either model) by words, project, kind (`decision`, `conversation`, `session`, `state`) and dates (`since`, `until`). With words, the 6 best matches; without, the newest. Each comes with its id |
+| `read_memory` | One note in full by its id, or every exchange on a day given as `2026-12-15` |
 | `list_jobs` | The jobs that are queued, held or running, and the latest 8 finished: each one's number, model ("think, on Opus 5.5 at high effort"), age, project, request and answer |
 | `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |
 | `where_answers_go` | Where answers go now, and every place they can go |
@@ -169,7 +169,7 @@ Plugins add tools with `ctx.add_tool` (see [Plugins](plugins.md)); each needs it
 ### The local model's own answers
 
 What the local model answers itself goes in the day's conversation log beside Claude's (see
-[Notes](notes.md#conversation-logs)), so `search_conversations` can find it later, whichever model
+[Notes](notes.md#conversation-logs)), so `search_memory` can find it later, whichever model
 answered. Home Assistant doesn't pass turns on, so ollama-primer does: with `PRIMER_DISPATCHER` set
 in its `.env`, it posts each finished turn (the model's last reply, without a tool call) to
 `POST /conversations/local` as `{"question", "reply", "tools", "turn"}`: the tools it called on the

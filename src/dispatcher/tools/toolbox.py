@@ -1,6 +1,7 @@
-"""Toolbox: the core's tools for the local language model. That's the notes projects, the conversation
-logs (what was asked and answered, by either model), the jobs (what's queued, running or recently
-answered, and cancelling one), and where answers are spoken. The notes and
+"""Toolbox: the core's tools for the local language model. That's the notes: its projects, and
+searching and reading every note (state, decisions, sessions, and what was asked and answered, by
+either model); the jobs (what's queued, running or recently answered, and cancelling one); and where
+answers are spoken. The notes and
 jobs are the household's one memory, whichever model or agent did the work, so the tools speak of
 them without naming one. Plugins add theirs to `extra`.
 
@@ -10,7 +11,7 @@ so what a tool returns has the real names put back when the gateway can run."""
 
 import logging, re
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 from dispatcher.announce import AnnounceError
@@ -20,9 +21,8 @@ from dispatcher.house.selects import Selects
 from dispatcher.jobs import Conflict, NotFound
 from dispatcher.jobs.store import Jobs
 from dispatcher.notes import NotesError
-from dispatcher.notes.conversations import Exchange, read_exchanges
 from dispatcher.notes.index import Index
-from dispatcher.notes.inference import words
+from dispatcher.notes.memory import Item
 from dispatcher.notes.repo import Notes
 from dispatcher.privacy import PrivacyGatewayError
 from dispatcher.privacy.gateway import PrivacyGateway
@@ -40,11 +40,14 @@ FINISHED_SHOWN = 8
 JOB_TEXT = 300
 # A project's state.md is cut at this many characters
 STATE_CHARS = 6000
-# search_conversations looks this many days back, and returns at most this many exchanges, each full
-# answer cut at this many characters
-CONVERSATION_DAYS = 30
-CONVERSATIONS_SHOWN = 6
-CONVERSATION_TEXT = 600
+# search_memory returns at most this many notes, each cut at this many characters; read_memory shows
+# at most this many exchanges for a day
+FOUND_SHOWN = 6
+FOUND_TEXT = 400
+DAY_SHOWN = 30
+
+# The kinds of note, as the tools name them
+KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state"}
 
 
 def model_name(model: str) -> str:
@@ -70,6 +73,28 @@ def ago(stamp: str | None, now: datetime) -> str:
 def short(text: str | None, chars: int = JOB_TEXT) -> str:
     text = re.sub(r"\s+", " ", text or "").strip()
     return text if len(text) <= chars else text[:chars].rstrip() + "..."
+
+
+def day(text: str | None) -> date | None:
+    """A date as the tools take it, 2026-12-15, or None if not given."""
+    if not text or not text.strip():
+        return None
+    try:
+        return date.fromisoformat(text.strip())
+    except ValueError:
+        raise ToolError(f"{text.strip()} isn't a date; give it as 2026-12-15") from None
+
+
+def described(item: Item, body: str) -> str:
+    """A note for the model: its id, what it is, when, and its text."""
+    when = datetime.fromisoformat(item.at)
+    said = f"{when:%A %-d %B %Y}" + (f", {when:%H:%M}" if "T" in item.at else "")
+    what = {"decision": f"decision, {item.status}", "exchange": f"asked, and {item.status} answered",
+            "session": "work session", "state": "where the project stands"}.get(item.kind, item.kind)
+    where = f", in {item.project}" if item.project else ""
+    lines = [f"{item.id} ({what}, {said}{where})", f"  {short(item.title, 200)}"]
+    lines += [f"  {line}" for line in body.strip().splitlines()]
+    return "\n".join(lines)
 
 
 class Toolbox:
@@ -140,15 +165,17 @@ class Toolbox:
                  self.list_projects),
             Tool("read_project", "Read a notes project: where it stands now (its state.md) and its "
                  "decisions, accepted, proposed and superseded.", self.read_project, {"project": project}, ("project",)),
-            Tool("search_decisions", "Search a project's accepted decisions for the ones that best match some words, "
-                 "and return them in full.", self.search_decisions,
-                 {"project": project, "query": {"type": "string", "description": "What to look for"}},
-                 ("project", "query")),
-            Tool("search_conversations", "Find what was asked and answered before, by voice or typed, in the last "
-                 f"{CONVERSATION_DAYS} days: the exchanges that best match some words, or without words the latest. "
-                 "Optionally only in one project.", self.search_conversations,
-                 {"query": {"type": "string", "description": "What to look for; leave out for the latest"},
-                  "project": project}),
+            Tool("search_memory", "Search the shared memory: decisions, project states, work sessions, and what was asked "
+                 "and answered before. With words, the notes that best match them, so add other words for the same "
+                 "thing; without, the newest. Each comes with its id, for read_memory.", self.search_memory,
+                 {"query": {"type": "string", "description": "What to look for, with other words for the same thing"},
+                  "project": project,
+                  "kind": {"type": "string", "description": "Only decision, conversation, session or state notes"},
+                  "since": {"type": "string", "description": "Only notes from this date, as 2026-12-15"},
+                  "until": {"type": "string", "description": "Only notes up to this date, as 2026-12-15"}}),
+            Tool("read_memory", "Read one note in full by the id search_memory gave, or everything asked and answered "
+                 "on one day, given as 2026-12-15.", self.read_memory,
+                 {"id": {"type": "string", "description": "A note's id, or a date"}}, ("id",)),
             Tool("list_jobs", "List the jobs that are queued, held, running or recently finished, newest first, "
                  "with each one's number, kind, model, how long ago, project, what was asked and the answer.", self.list_jobs),
             Tool("cancel_job", "Cancel a job that's queued, held or running, by its number from list_jobs. It "
@@ -201,57 +228,46 @@ class Toolbox:
             lines.append("(None yet.)")
         return "\n".join(lines)
 
-    async def search_decisions(self, given: dict[str, Any]) -> str:
-        project = self.project(given)
-        query = given["query"].strip()
-        if not query:
-            raise ToolError("say what to look for")
+    def redacted(self, text: str) -> str:
+        """`text` with real names replaced as the notes have them, for their placeholders to match. As it is
+        if the gateway can't run: the other words still match."""
         try:
-            # The notes are redacted, so the words are too, for their placeholders to match
-            query = self.gateway().redact(query, save=False).text
+            return self.gateway().redact(text, save=False).text
         except PrivacyGatewayError:
-            pass  # the other words still match
-        try:
-            hits = self.index.search(project, query)
-        except NotesError as err:
-            raise ToolError(str(err)) from None
-        if not hits:
-            return f"No accepted decision in {project} matches that."
-        return "\n\n".join(f"## {hit.name.removesuffix('.md')}: {hit.title} ({hit.decided})\n\n{hit.body.strip()}"
-                           for hit in hits)
+            return text
 
-    async def search_conversations(self, given: dict[str, Any]) -> str:
+    async def search_memory(self, given: dict[str, Any]) -> str:
         project = self.project(given) if given.get("project", "").strip() else None
-        query = given.get("query", "").strip()
+        kind = given.get("kind", "").strip().lower().removesuffix("s")
+        if kind and kind not in KIND_NAMES:
+            raise ToolError(f"kind must be one of {', '.join(KIND_NAMES)}")
+        since, until = day(given.get("since")), day(given.get("until"))
+        query = self.redacted(given.get("query", "").strip())
         try:
-            # The logs are redacted, so the words are too, for their placeholders to match
-            query = self.gateway().redact(query, save=False).text if query else ""
-        except PrivacyGatewayError:
-            pass  # the other words still match
-        since = datetime.now().date() - timedelta(days=CONVERSATION_DAYS)
-        try:
-            found = [e for e in read_exchanges(self.notes, since) if project is None or e.project == project]
+            found = self.index.find(query, project, [KIND_NAMES[kind]] if kind else (), since, until, FOUND_SHOWN)
         except NotesError as err:
             raise ToolError(str(err)) from None
-        wanted = words(query)
-        if wanted:
-            scored = [(len(wanted & words(f"{e.question} {e.said} {e.full}")), e) for e in found]
-            found = [e for score, e in sorted(scored, key=lambda s: (s[0], s[1].when), reverse=True) if score]
-        else:
-            found.reverse()
-        where = f" in {project}" if project else ""
         if not found:
-            return f"Nothing{where} in the last {CONVERSATION_DAYS} days matches that." if wanted else \
-                f"Nothing was asked{where} in the last {CONVERSATION_DAYS} days."
-        return "\n\n".join(self.exchange(e) for e in found[:CONVERSATIONS_SHOWN])
+            return "Nothing in the memory matches that." if query.strip() else "There's nothing in the memory for that."
+        return "\n\n".join(described(i, short(i.body, FOUND_TEXT)) for i in found)
 
-    @staticmethod
-    def exchange(e: Exchange) -> str:
-        lines = [f"{e.when:%A %-d %B, %H:%M}" + (f", in {e.project}" if e.project else ""),
-                 f"  Asked: {short(e.question)}", f"  Answered: {short(e.said)}"]
-        if e.full:
-            lines.append(f"  In full: {short(e.full, CONVERSATION_TEXT)}")
-        return "\n".join(lines)
+    async def read_memory(self, given: dict[str, Any]) -> str:
+        id = given["id"].strip().removesuffix(".md")
+        if not id:
+            raise ToolError("say which note, or a date")
+        try:
+            on = day(id) if re.fullmatch(r"\d{4}-\d\d-\d\d", id) else None
+            if on is not None:
+                found = self.index.find(kinds=["exchange"], since=on, until=on, limit=DAY_SHOWN)
+                if not found:
+                    return f"Nothing was asked on {on:%A %-d %B %Y}."
+                return "\n\n".join(described(i, short(i.body, FOUND_TEXT)) for i in reversed(found))
+            note = self.index.get(id)
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        if note is None:
+            raise ToolError(f"there's no note {id}; search_memory gives the ids")
+        return described(note, note.body)
 
     async def list_jobs(self, given: dict[str, Any]) -> str:
         now = datetime.now().astimezone()
