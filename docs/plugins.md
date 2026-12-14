@@ -89,7 +89,7 @@ def setup(ctx: Context) -> Plugin:
 | `data` | A folder of its own, `data/plugins/<name>`, made for it |
 | `log` | A logger named `dispatcher.plugins.<name>` |
 | `jobs` | The job store: add jobs and look them up |
-| `notes`, `index` | The notes repo and its search index |
+| `notes`, `index` | The notes repo and its search index. `index.add_source(name, notes, signature)` adds notes of the plugin's own, such as claude_code's commits: `notes()` gives them as `Item`s, already redacted, and `signature()` changes whenever they do |
 | `speaker` | Says things where you are: `await ctx.speaker.speak("The backup finished.")` |
 | `answers` | Finished jobs' answers, and following up on one |
 | `projects` | Which notes project a question goes in, and making projects |

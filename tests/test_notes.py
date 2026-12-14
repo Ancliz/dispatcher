@@ -16,7 +16,7 @@ from dispatcher.notes.hook import check
 from dispatcher.notes.index import Hit, Index, fused, recall_cutoff, search_query
 from dispatcher.notes.inference import Inference, infer, named, words
 from dispatcher.notes.links import cite, link, relate
-from dispatcher.notes.memory import RELATED_END, RELATED_START, Item, link_ids
+from dispatcher.notes.memory import RELATED_END, RELATED_START, Item, commit_id, link_ids
 from dispatcher.notes.repo import Notes, project_folder
 from dispatcher.privacy.gateway import PrivacyGateway
 from fake_embedder import FakeEmbedder
@@ -404,6 +404,63 @@ def test_cite_says_where_a_decision_came_from_before_its_related_block(store, in
     assert text.count("Proposed in") == 1
     assert "Away from the wifi.\n\nProposed in [the conversation](../conversations/2026-12-15.md#^e0900).\n\n" + RELATED_START in text
     assert "homelab/conversations/2026-12-15#e0900" in {i.id for i in index.links("homelab/decisions/0003-zigbee-channel")[0]}
+
+
+# Commits, from a plugin
+
+def commit(hash, subject, project: str | None = "homelab", body="", decisions=()):
+    return Item("commit", commit_id("render-box", hash), project, "2026-12-14T09:00", subject, body, "render-box",
+                tuple(decisions))
+
+
+def test_a_source_s_commits_are_indexed_and_linked_to_decisions_by_number(store, index):
+    commits = [commit("aaaaaaaaaaaaff", "Back up at two", decisions=["homelab/decisions/0001"]),
+               commit("bbbbbbbbbbbbff", "Pick the zigbee channel", decisions=["homelab/decisions/0003-zigbee-channel"]),
+               commit("cccccccccccc", "Unlinked", decisions=["homelab/decisions/0099", "nonsense"])]
+    version = {"n": 1}
+    index.add_source("commits", lambda: commits, lambda: str(version["n"]))
+    assert [i.id for i in index.find("zigbee channel", kinds=["commit"])] == ["commits/render-box/bbbbbbbbbbbb"]
+    out, _ = index.links("commits/render-box/aaaaaaaaaaaa")
+    assert [i.id for i in out] == ["homelab/decisions/0001-nightly-backups"]  # by its number alone
+    assert [i.id for i in index.links("homelab/decisions/0003-zigbee-channel")[1]] == ["commits/render-box/bbbbbbbbbbbb"]
+    assert index.links("commits/render-box/cccccccccccc") == ([], [])
+    commits.append(commit("dddddddddddd", "Later"))
+    assert index.get("commits/render-box/dddddddddddd") is None  # the source says it hasn't changed
+    version["n"] = 2
+    assert index.get("commits/render-box/dddddddddddd").title == "Later"
+
+
+def test_a_session_note_links_the_commits_in_its_frontmatter(store, index):
+    index.add_source("commits", lambda: [commit("aaaaaaaaaaaaff", "Back up at two")], lambda: "1")
+    write(Path(store.root), "homelab/sessions/2026-12-14-0900-backups.md",
+          "---\nproject: homelab\ncommits:\n- render-box@aaaaaaaaaaaa\n- elsewhere@123456789012\n---\n# Backups\n\nDone.")
+    out, _ = index.links("homelab/sessions/2026-12-14-0900-backups")
+    assert [i.id for i in out] == ["commits/render-box/aaaaaaaaaaaa"]
+
+
+def test_a_source_that_fails_is_left_out(store, index, caplog):
+    def broken():
+        raise OSError("gone")
+    index.add_source("commits", broken, lambda: "1")
+    assert index.find("backups")  # the rest is there
+    assert "the commits notes can't be read: gone" in caplog.text
+
+
+def test_recall_and_related_leave_commits_out(meaning):
+    meaning.index.add_source("commits", lambda: [commit("aaaaaaaaaaaa", "Fish lamp lights", project=None)], lambda: "1")
+    assert {n.id for n, _ in meaning.index.recall("the fish and its lights")} == {"sessions/2026-12-13-0900-aquarium"}
+    assert [i.id for i in meaning.index.find("fish lamp lights", kinds=["commit"])] == ["commits/render-box/aaaaaaaaaaaa"]
+
+
+def test_a_search_while_the_index_is_rebuilt_uses_it_as_it_was(store, index):
+    index.find("backups")  # built
+    write(Path(store.root), "garden/decisions/0002-tomatoes.md", decision("garden", "Grow tomatoes"))
+    index.building.acquire()  # as if a thread were rebuilding it
+    try:
+        assert index.find("tomatoes") == []  # the index as it was, at once
+    finally:
+        index.building.release()
+    assert [i.id for i in index.find("tomatoes")] == ["garden/decisions/0002-tomatoes"]
 
 
 # Checking for real names

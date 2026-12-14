@@ -5,8 +5,8 @@ A search matches words (SQLite's full-text search, ranked by BM25) and, with an 
 embeddings.py): the two rankings are merged by reciprocal rank fusion, so a note found both ways comes
 first, and one that only means the same thing is still found."""
 
-import logging, os, sqlite3, threading, time
-from collections.abc import Sequence
+import logging, os, re, sqlite3, threading, time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
@@ -14,13 +14,13 @@ import numpy as np
 
 from dispatcher.notes.embeddings import Cache, Embedder, EmbeddingError
 from dispatcher.notes.inference import STOP_WORDS, WORD
-from dispatcher.notes.memory import Item, items
+from dispatcher.notes.memory import KINDS, Item, items
 from dispatcher.notes.repo import Notes
 
 log = logging.getLogger("dispatcher.notes")
 
 # Part of the signature, so an index built by an older version is rebuilt
-SCHEMA_VERSION = "memory-2"
+SCHEMA_VERSION = "memory-3"
 
 INDEX_SCHEMA = """
 CREATE VIRTUAL TABLE memory USING fts5(
@@ -84,6 +84,26 @@ def item(row: Sequence[str | None]) -> Item:
     return Item(kind or "", id or "", project or None, at or "", title or "", body or "", status or "")
 
 
+# Kinds recall never offers, and related notes leave out: a commit is found by search and its links,
+# and recall was measured without them
+NOT_RECALLED = ("commit",)
+# A link to a decision by its number alone, such as homelab/decisions/0003, without its file's name
+DECISION_NUMBER = re.compile(r".+/decisions/\d{4}")
+
+
+def resolved(targets: tuple[str, ...], ids: set[str], decisions: dict[str, str]) -> list[str]:
+    """The links among `targets` to notes there are: as they're written, or a decision by its number."""
+    out: list[str] = []
+    for target in targets:
+        found = target if target in ids else decisions.get(target) if DECISION_NUMBER.fullmatch(target) else None
+        if found is not None and found not in out:
+            out.append(found)
+    return out
+
+
+Source = tuple[Callable[[], list[Item]], Callable[[], str]]
+
+
 def note_text(i: Item) -> str:
     """What's embedded for a note."""
     return f"{i.title}\n\n{i.body}"
@@ -110,8 +130,16 @@ class Index:
         self.embedder = embedder
         self.cache = Cache(os.path.join(os.path.dirname(path) or ".", "embeddings.db"))
         self.embedding_failed = False
-        # The service builds the index in a thread at start, while a search may come in
+        # The index is built in a thread at times (at start, after commits come in) while a search may
+        # come in; the search then uses the index as it was, rather than waiting
         self.building = threading.Lock()
+        self.sources: dict[str, Source] = {}
+
+    def add_source(self, name: str, notes: Callable[[], list[Item]], signature: Callable[[], str]) -> None:
+        """Index more notes than the repo's, such as a plugin's commits: `notes()` gives them, already
+        redacted, and `signature()` changes whenever they do. A source that fails is left out, and
+        logged."""
+        self.sources[name] = (notes, signature)
 
     def meaning_model(self) -> str:
         """The model whose vectors the index should have, or "none"."""
@@ -122,11 +150,26 @@ class Index:
             log.warning("searching the notes by words only: %s", err, extra={"event": "embeddings_failed", "reason": str(err)})
         self.embedding_failed = True
 
+    def signature(self) -> str:
+        parts = [SCHEMA_VERSION, self.meaning_model(), self.notes.memory_signature()]
+        for name, (_, signature) in sorted(self.sources.items()):
+            try:
+                parts.append(f"{name}:{signature()}")
+            except Exception as err:
+                parts.append(f"{name}:failed")
+                log.warning("the %s notes can't be read: %s", name, err, extra={"event": "notes_source_failed", "source": name})
+        return "\n".join(parts)
+
     def connect(self) -> sqlite3.Connection:
-        """The index, rebuilt first if any note changed since it was built. Raises NotesError if a
-        decision is malformed; the old index is kept until it's fixed."""
-        with self.building:
-            signature = f"{SCHEMA_VERSION}\n{self.meaning_model()}\n{self.notes.memory_signature()}"
+        """The index, rebuilt first if any note changed since it was built; while another thread is
+        rebuilding it, the index as it was. Raises NotesError if a decision is malformed; the old index
+        is kept until it's fixed."""
+        if not self.building.acquire(blocking=False):
+            if os.path.exists(self.path):
+                return sqlite3.connect(self.path)
+            self.building.acquire()
+        try:
+            signature = self.signature()
             os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
             db = sqlite3.connect(self.path)
             try:
@@ -138,11 +181,18 @@ class Index:
             db.close()
             self.rebuild(signature)
             return sqlite3.connect(self.path)
+        finally:
+            self.building.release()
 
     def rebuild(self, signature: str) -> None:
         """Build the index from scratch, in a new file swapped in at the end."""
         began = time.monotonic()
         everything = items(self.notes)
+        for name, (notes, _) in sorted(self.sources.items()):
+            try:
+                everything += notes()
+            except Exception as err:
+                log.warning("the %s notes can't be read: %s", name, err, extra={"event": "notes_source_failed", "source": name})
         vectors: list[bytes] = []
         if self.embedder is not None and not self.embedding_failed:
             try:
@@ -164,22 +214,23 @@ class Index:
                                [(i.id, v) for i, v in zip(everything, vectors)])
             # Only links to notes there are: a link to a deleted note, or to a day's log as a whole, isn't one
             ids = {i.id for i in everything}
+            decisions = {i.id[:i.id.rindex("/") + 5]: i.id for i in everything if i.kind == "decision"}
             db.executemany("INSERT OR IGNORE INTO links (source, target) VALUES (?, ?)",
-                           [(i.id, target) for i in everything for target in i.links if target in ids])
+                           [(i.id, target) for i in everything for target in resolved(i.links, ids, decisions)])
             db.execute("INSERT INTO built (signature) VALUES (?)", [signature])
             db.commit()
         finally:
             db.close()
         os.replace(temp, self.path)
-        counts = {kind: sum(1 for i in everything if i.kind == kind) for kind in ("state", "decision", "session", "exchange")}
+        counts = {kind: sum(1 for i in everything if i.kind == kind) for kind in KINDS}
         accepted = sum(1 for i in everything if i.kind == "decision" and i.status == "accepted")
         seconds = round(time.monotonic() - began, 3)
         # Counts only: titles and bodies never go in the log
-        log.info("indexed %d note(s): %d decision(s), %d accepted, %d session(s), %d exchange(s), in %.2f s",
-                 len(everything), counts["decision"], accepted, counts["session"], counts["exchange"], seconds,
-                 extra={"event": "notes_indexed", "decisions": counts["decision"], "accepted": accepted,
-                        "projects": counts["state"], "sessions": counts["session"], "exchanges": counts["exchange"],
-                        "seconds": seconds})
+        log.info("indexed %d note(s): %d decision(s), %d accepted, %d session(s), %d exchange(s), %d commit(s), in %.2f s",
+                 len(everything), counts["decision"], accepted, counts["session"], counts["exchange"], counts["commit"],
+                 seconds, extra={"event": "notes_indexed", "decisions": counts["decision"], "accepted": accepted,
+                                 "projects": counts["state"], "sessions": counts["session"], "exchanges": counts["exchange"],
+                                 "commits": counts["commit"], "seconds": seconds})
 
     def search(self, project: str, text: str, limit: int = 5) -> list[Hit]:
         """The project's accepted decisions that best match `text`, best first. Superseded decisions
@@ -279,6 +330,7 @@ class Index:
         if self.embedder is None or not text.strip():
             return []
         where = ["NOT (m.kind = 'decision' AND m.status = 'superseded')",
+                 f"m.kind NOT IN ({', '.join(repr(k) for k in NOT_RECALLED)})",
                  f"NOT (m.kind = 'exchange' AND length(m.body) < {RECALL_MIN_CHARS})"]
         given: list[object] = []
         if before is not None:

@@ -67,7 +67,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `override_restored` | info | `option`: put back after Home Assistant reset the dropdown |
 | `project` | info | `option`: the project new questions go in, whether set in Home Assistant or put back |
 | `project_restored` | info | `option`: put back after Home Assistant reset the dropdown |
-| `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `seconds`: the notes index was rebuilt; never the notes |
+| `notes_indexed` | info | `decisions`, `accepted`, `projects`, `sessions`, `exchanges`, `commits`, `seconds`: the notes index was rebuilt; never the notes |
+| `notes_source_failed` | warning | `source`: a plugin's notes (such as the commits) couldn't be read, so the index was built without them |
 | `notes_searched` | info | `project`, `hits`: a brief's decisions were searched; never what was searched for |
 | `memory_searched` | info | `project`, `hits`, `words` (whether words were given), `by_meaning` (notes the embedding model found): the memory was searched or listed; never what for |
 | `mcp_initialized` | info | `version`: a client started using the memory server |

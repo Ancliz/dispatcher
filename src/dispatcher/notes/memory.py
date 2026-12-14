@@ -7,6 +7,7 @@ An item's id is where it is in the notes repo, without .md, so it's also a link 
     homelab/decisions/0003-move-backups            a decision
     homelab/sessions/2026-12-14-1030-slow-backups  a session note (sessions/... in no project)
     homelab/conversations/2026-12-05#e0905         one exchange in a day's log (conversations/... in none)
+    commits/render-box/3f2a9c1b7d4e                a commit, from claude-runner (not a file in the repo)
 
 Notes link to each other with standard Markdown links, relative to their file, and to one exchange
 with its Obsidian block anchor: [the answer](../conversations/2026-12-05.md#^e0905). A decision or
@@ -17,6 +18,7 @@ found by, but its links count."""
 import logging, os, posixpath, re
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import cast
 
 import yaml
 
@@ -27,7 +29,7 @@ from dispatcher.notes.repo import SESSION_NAME, SESSIONS, Notes, title
 
 log = logging.getLogger("dispatcher.notes")
 
-KINDS = ("state", "decision", "session", "exchange")
+KINDS = ("state", "decision", "session", "exchange", "commit")
 
 RELATED_START = "<!-- related: links added by the dispatcher; edit outside these lines -->"
 RELATED_END = "<!-- /related -->"
@@ -47,6 +49,11 @@ class Item:
     body: str
     status: str = ""
     links: tuple[str, ...] = ()  # the ids of the notes it links to, as written; some may not exist
+
+
+def commit_id(repo: str, hash: str) -> str:
+    """A commit's id: commits/<repo>/<its hash's first 12 characters>."""
+    return f"commits/{repo}/{hash[:12]}"
 
 
 def without_related(text: str) -> str:
@@ -92,19 +99,24 @@ def without_heading(text: str) -> str:
 
 def session(where: str, name: str, text: str, project: str | None) -> Item:
     """A session note's item. Its date is its file name's; a note that isn't as the claude_code
-    plugin writes it is still an item, with what can be read of it."""
+    plugin writes it is still an item, with what can be read of it. The commits in its frontmatter
+    (`commits: [render-box@3f2a9c1b7d4e]`) are links to them."""
     body = text
+    commits: list[str] = []
     m = FRONTMATTER.match(text)
     if m:
         try:
-            yaml.safe_load(m.group(1))
+            front: object = yaml.safe_load(m.group(1))
             body = m.group(2)
+            listed: object = cast(dict[str, object], front).get("commits") if isinstance(front, dict) else None
+            if isinstance(listed, list):
+                commits = [commit_id(*str(c).split("@", 1)) for c in cast(list[object], listed) if "@" in str(c)]
         except yaml.YAMLError:
             pass
     stamp = datetime.strptime(name[:15], "%Y-%m-%d-%H%M")
     return Item("session", f"{where}/{name.removesuffix('.md')}", project, stamp.isoformat(timespec="minutes"),
                 heading(body) or name.removesuffix(".md"), without_heading(without_related(body)),
-                links=links_in(f"{where}/{name}", body))
+                links=(*links_in(f"{where}/{name}", body), *commits))
 
 
 def sessions(notes: Notes, project: str | None) -> list[Item]:

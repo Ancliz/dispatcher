@@ -226,7 +226,7 @@ script:
         selector:
           text:
       kind:
-        description: Only decision, conversation, session or state notes. Leave it out for all.
+        description: Only decision, conversation, session, state or commit notes. Leave it out for all.
         selector:
           text:
       since:

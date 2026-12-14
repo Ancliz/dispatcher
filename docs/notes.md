@@ -183,6 +183,31 @@ An exchange logged before anchors were added has no block id in its log, so a li
 place in the log) is followed by the index and `read_memory`, but Obsidian opens the day's log at the
 top rather than at the exchange. Old logs aren't rewritten to add the ids.
 
+## Commits
+
+The commits in the household's code are notes too, so "why does the router do this?" finds the commit
+and the decision behind it. claude-runner reads every commit on every branch (merges left out) in each
+project's folders and every repo under its `repos` folders, apart from `repos_exclude`, and the
+claude_code plugin syncs them every 30 minutes, keeps them fully redacted in
+`data/plugins/claude_code/commits.json`, and gives them to the index. A commit's id is
+`commits/<repo>/<its hash's first 12 characters>`; its project is the one whose folders its repo is in,
+or none. A commit names the decisions it carries out in trailers, by id or, in its project, by number:
+
+```text
+Move the backups off the render box
+
+Decision: homelab/decisions/0003-move-backups
+Decision: 0004
+```
+
+A link to a decision by its number alone (`homelab/decisions/0003`) finds the decision with that
+number. A Claude Code session note lists what was committed in its project while it was open, under
+`## Commits` and as `commits:` in its frontmatter, which link to them. Recall leaves commits out (it
+was measured without them); search, links and `read_memory` find them, and `kind: commit` searches only
+them. While the index is rebuilt in a thread, as after a sync, a search uses it as it was rather than
+waiting. With 501 commits, the first build, embedding them all, took about 11 s, once; after that a
+rebuild takes about 35 ms.
+
 ## The memory server, for Claude Code
 
 The dispatcher serves the memory to Claude Code as an MCP server at `/mcp`, with four tools:

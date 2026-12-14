@@ -52,7 +52,7 @@ RECALL_INTRO = ("Notes from the shared memory that may be what the user means. T
 RECALL_TEXT = 250
 
 # The kinds of note, as the tools name them
-KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state"}
+KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state", "commit": "commit"}
 
 
 def model_name(model: str) -> str:
@@ -95,7 +95,8 @@ def described(item: Item, body: str) -> str:
     when = datetime.fromisoformat(item.at)
     said = f"{when:%A %-d %B %Y}" + (f", {when:%H:%M}" if "T" in item.at else "")
     what = {"decision": f"decision, {item.status}", "exchange": f"asked, and {item.status} answered",
-            "session": "work session", "state": "where the project stands"}.get(item.kind, item.kind)
+            "session": "work session", "state": "where the project stands",
+            "commit": f"commit in {item.status}"}.get(item.kind, item.kind)
     where = f", in {item.project}" if item.project else ""
     lines = [f"{item.id} ({what}, {said}{where})", f"  {short(item.title, 200)}"]
     lines += [f"  {line}" for line in body.strip().splitlines()]
@@ -170,12 +171,12 @@ class Toolbox:
                  self.list_projects),
             Tool("read_project", "Read a notes project: where it stands now (its state.md) and its "
                  "decisions, accepted, proposed and superseded.", self.read_project, {"project": project}, ("project",)),
-            Tool("search_memory", "Search the shared memory: decisions, project states, work sessions, and what was asked "
-                 "and answered before. With words, the notes that best match them, so add other words for the same "
+            Tool("search_memory", "Search the shared memory: decisions, project states, work sessions, what was asked "
+                 "and answered before, and the commits in the household's code. With words, the notes that best match them, so add other words for the same "
                  "thing; without, the newest. Each comes with its id, for read_memory.", self.search_memory,
                  {"query": {"type": "string", "description": "What to look for, with other words for the same thing"},
                   "project": project,
-                  "kind": {"type": "string", "description": "Only decision, conversation, session or state notes"},
+                  "kind": {"type": "string", "description": "Only decision, conversation, session, state or commit notes"},
                   "since": {"type": "string", "description": "Only notes from this date, as 2026-12-15"},
                   "until": {"type": "string", "description": "Only notes up to this date, as 2026-12-15"}}),
             Tool("read_memory", "Read one note in full by the id search_memory gave, with the ids of the notes it links "
