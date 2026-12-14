@@ -118,6 +118,26 @@ class Notes:
                 parts.append(f"{path}:{st.st_mtime_ns}:{st.st_size}")
         return "\n".join(parts)
 
+    def memory_signature(self) -> str:
+        """Changes whenever any note is added, removed or edited: signature() and the session notes and
+        conversation logs, in the projects and outside them."""
+        parts = [self.signature()]
+        for where in [*(f"{p}/{f}" for p in self.projects() for f in (SESSIONS, CONVERSATIONS)), SESSIONS, CONVERSATIONS]:
+            folder = os.path.join(self.root, *where.split("/"))
+            try:
+                names = sorted(os.listdir(folder))
+            except OSError:
+                continue
+            for name in names:
+                if not name.endswith(".md"):
+                    continue
+                try:
+                    st = os.stat(os.path.join(folder, name))
+                except OSError:
+                    continue
+                parts.append(f"{where}/{name}:{st.st_mtime_ns}:{st.st_size}")
+        return "\n".join(parts)
+
     def vocabulary(self) -> dict[str, set[str]]:
         """Each project's words (see inference.words()), from its state.md and accepted decisions. Read
         again only when a note changes."""

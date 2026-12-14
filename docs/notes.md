@@ -77,9 +77,19 @@ with `superseded_by`), then commit; reject one by deleting it. A question withou
 nothing. Link notes with standard Markdown (`[foo](0007-foo.md)`), not
 `[[wikilinks]]`, so links work everywhere.
 
-The Markdown files are the truth. Search uses a full-text index in `data/notes.db`, rebuilt from them
-whenever a decision is added, removed or edited, so it can be deleted at any time. A malformed
-decision stops the index being rebuilt, and the error names the file.
+The Markdown files are the truth. Search uses a full-text index in `data/notes.db` of every note:
+each project's `state.md`, its decisions, the session notes and every exchange in the conversation
+logs. It's rebuilt from the files whenever any of them is added, removed or edited, so it can be
+deleted at any time. A malformed decision stops the index being rebuilt, and the error names the
+file.
+
+Each note has an id, which is where it is in the repo without `.md`, so it's also what a link
+points at: `homelab/state`, `homelab/decisions/0003-move-backups`,
+`homelab/sessions/2026-12-14-1030-slow-backups`, and for one exchange,
+`homelab/conversations/2026-12-05#e0905`. That last part is the exchange's anchor, an Obsidian block
+id at the end of its question (`^e0905`: the time, with `-2` and so on for more in the same minute).
+Exchanges logged before anchors were added are numbered by their place in the day's log instead
+(`#n3`).
 
 The repo can be opened as an Obsidian vault for reading and review; Obsidian's window layout is
 gitignored. To read it on the phone, sync it with git or Syncthing rather than Obsidian Sync.

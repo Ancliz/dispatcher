@@ -21,8 +21,9 @@ LOCAL_HEADING = "local conversation"
 CLAUDE = "Claude"
 LOCAL = "Local model"
 
-# A question, "**You:** …" under its heading or "**You, 09:06:** …" later in the same conversation
-QUESTION = re.compile(r"^\*\*You(?:, (\d\d:\d\d))?:\*\* (.*)$")
+# A question, "**You:** …" under its heading or "**You, 09:06:** …" later in the same conversation,
+# ending in its anchor, an Obsidian block id such as ^e0906, in logs written since anchors were added
+QUESTION = re.compile(r"^\*\*You(?:, (\d\d:\d\d))?:\*\* (.*?)(?: \^([A-Za-z0-9-]+))?$")
 ANSWER = re.compile(rf"^\*\*({CLAUDE}|{LOCAL}):\*\* (.*)$")
 FILE_DATE = re.compile(r"^(\d{4}-\d\d-\d\d)\.md$")
 
@@ -30,13 +31,22 @@ FILE_DATE = re.compile(r"^(\d{4}-\d\d-\d\d)\.md$")
 @dataclass(frozen=True)
 class Exchange:
     """One question and its answer, as a day's log has them: redacted. `full` is the folded full
-    answer, or "" when the spoken line is all of it."""
+    answer, or "" when the spoken line is all of it. `log` is the day's log, relative to the notes
+    repo and without .md, and `anchor` the exchange's block id in it (n3, its place in the log, for
+    one written before anchors were added)."""
     when: datetime
     project: str | None
     question: str
     who: str
     said: str
     full: str
+    log: str = ""
+    anchor: str = ""
+
+    @property
+    def id(self) -> str:
+        """Where it is, as a link target: homelab/conversations/2026-12-05#e0905."""
+        return f"{self.log}#{self.anchor}"
 
 
 def one_line(text: str) -> str:
@@ -50,11 +60,19 @@ def conversation_log(path: str) -> bool:
     return len(parts) >= 2 and parts[-2] == CONVERSATIONS
 
 
+def anchor_for(text: str, when: datetime) -> str:
+    """A new exchange's block id: e and its time, with -2, -3... for more in the same minute."""
+    base = f"e{when:%H%M}"
+    taken = set(re.findall(r" \^([A-Za-z0-9-]+)$", text, re.MULTILINE))
+    return next(a for a in (base, *(f"{base}-{n}" for n in range(2, 1000))) if a not in taken)
+
+
 def add(notes: Notes, when: datetime, project: str | None, heading: str, carries_on: bool, question: str, who: str,
         say: str, answer: str, proposed: str | None = None) -> tuple[str, str | None]:
     """Add an exchange to the day's log, under a new heading unless `carries_on` and the log's last
-    heading is `heading`. Returns the log's path, relative to the notes repo, and the project it went
-    in. A question whose project has gone goes in the log for no project. Raises NotesError."""
+    heading is `heading`. The question ends in the exchange's anchor (anchor_for()). Returns the log's
+    path, relative to the notes repo, and the project it went in. A question whose project has gone
+    goes in the log for no project. Raises NotesError."""
     if not notes.exists():
         raise NotesError(f"there's no notes repo at {notes.root}")
     if project is not None and project not in notes.projects():
@@ -72,11 +90,12 @@ def add(notes: Notes, when: datetime, project: str | None, heading: str, carries
         raise NotesError(f"cannot read {relative}: {err}") from None
     headings = HEADING.findall(text)
     parts: list[str] = []
+    anchor = anchor_for(text, when)
     if not (carries_on and headings and headings[-1][1] == heading):
         parts.append(f"## {when:%H:%M} · {heading}")
-        parts.append(f"**You:** {one_line(question)}")
+        parts.append(f"**You:** {one_line(question)} ^{anchor}")
     else:
-        parts.append(f"**You, {when:%H:%M}:** {one_line(question)}")
+        parts.append(f"**You, {when:%H:%M}:** {one_line(question)} ^{anchor}")
     parts.append(f"**{who}:** {one_line(say)}")
     if answer.strip() and one_line(answer) != one_line(say):
         folded = "\n".join(f"> {line}".rstrip() for line in answer.strip().splitlines())
@@ -118,11 +137,12 @@ def write_local_exchange(notes: Notes, when: datetime, project: str | None, ques
     return relative
 
 
-def parse(text: str, day: date, project: str | None) -> list[Exchange]:
-    """The exchanges in one day's log, in the order they were added."""
+def parse(text: str, day: date, project: str | None, log_path: str = "") -> list[Exchange]:
+    """The exchanges in one day's log, in the order they were added. `log_path` is the log's, relative
+    to the notes repo and without .md."""
     found: list[Exchange] = []
     at = "00:00"
-    question: tuple[str, str] | None = None  # (time, question), waiting for its answer
+    question: tuple[str, str, str] | None = None  # (time, question, anchor), waiting for its answer
     answer: tuple[str, str, list[str]] | None = None  # (who, said, the full answer's lines)
 
     def finish() -> None:
@@ -130,7 +150,8 @@ def parse(text: str, day: date, project: str | None) -> list[Exchange]:
         if question and answer:
             hour, minute = (int(n) for n in question[0].split(":"))
             found.append(Exchange(datetime(day.year, day.month, day.day, hour, minute), project, question[1],
-                                  answer[0], answer[1], "\n".join(answer[2]).strip()))
+                                  answer[0], answer[1], "\n".join(answer[2]).strip(), log_path,
+                                  question[2] or f"n{len(found) + 1}"))
         question = answer = None
 
     for line in text.splitlines():
@@ -139,7 +160,7 @@ def parse(text: str, day: date, project: str | None) -> list[Exchange]:
             at = heading.group(1)
         elif asked := QUESTION.match(line):
             finish()
-            question = (asked.group(1) or at, asked.group(2))
+            question = (asked.group(1) or at, asked.group(2), asked.group(3) or "")
         elif (said := ANSWER.match(line)) and question and not answer:
             answer = (said.group(1), said.group(2), [])
         elif answer and line.startswith(">") and not line.startswith("> [!quote]"):
@@ -175,7 +196,7 @@ def read_exchanges(notes: Notes, since: date) -> list[Exchange]:
                 continue
             try:
                 with open(os.path.join(path, name), encoding="utf-8") as f:
-                    found += parse(f.read(), day, project)
+                    found += parse(f.read(), day, project, f"{folder}/{name.removesuffix('.md')}")
             except (OSError, UnicodeDecodeError) as err:
                 log.warning("cannot read %s/%s: %s", folder, name, err, extra={"event": "notes_error", "reason": str(err)})
     return sorted(found, key=lambda e: e.when)

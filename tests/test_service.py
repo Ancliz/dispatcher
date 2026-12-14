@@ -123,7 +123,7 @@ def test_each_answer_is_added_to_the_day_s_conversation_log(tmp_path):
 
     logs, placeholders = run_dispatcher(tmp_path, body)
     assert len(logs) == 1 and logs[0][0] == f"{time.strftime('%Y-%m-%d')}.md"
-    assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue\n\n**Claude:** " in logs[0][1]
+    assert "\n\n## " in logs[0][1] and "· conversation 1\n\n**You:** why is <PERSON-1>'s sky blue ^e" in logs[0][1]
     assert "Robin" not in logs[0][1] and "not logged" not in logs[0][1] and "Robin" in placeholders
 
 # The local model's turns, from ollama-primer
@@ -160,8 +160,9 @@ def test_the_local_model_s_answers_are_logged_and_house_commands_and_claude_s_ar
         out, (homelab, none) = run_dispatcher(tmp_path, body)
     assert [o[1].get("outcome") for o in out] == ["logged", "logged", "house", "claude", "claude", "logged", "off", None, None, None]
     assert [o[0] for o in out[-3:]] == [400, 400, 400]
-    assert "· local conversation\n\n**You:** how are <PERSON-1>'s backups and disks\n\n**Local model:** Fine, <PERSON-1>." in homelab
+    assert "· local conversation\n\n**You:** how are <PERSON-1>'s backups and disks ^e" in homelab
+    assert "\n\n**Local model:** Fine, <PERSON-1>." in homelab
     assert homelab.endswith("**Local model:** Also fine.")  # the conversation's later turn stays in its project
-    assert "**You:** what is a subnet\n\n**Local model:** A range of addresses." in none
+    assert "**You:** what is a subnet ^e" in none and "**Local model:** A range of addresses." in none
     assert "Robin" not in homelab + none and "lights" not in homelab + none and "vlan" not in homelab + none
     assert [r.reason for r in caplog.records if getattr(r, "event", None) == "local_turn_skipped"] == ["house", "claude", "claude", "off"]

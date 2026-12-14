@@ -155,6 +155,60 @@ def test_the_index_can_be_deleted_and_is_rebuilt(index):
     assert len(index.search("homelab", "backups")) == 1
 
 
+def test_find_searches_every_kind_of_note(store, index, tmp_path):
+    root = Path(store.root)
+    write(root, "homelab/sessions/2026-12-14-1030-slow-backups.md",
+          "---\nproject: homelab\ndate: 2026-12-14\n---\n# Why the backups are slow\n\n**Goal:** find out.\n\n"
+          "## Findings\n\n- The disk on <HOST-1> is nearly full.")
+    write(root, "sessions/2026-12-13-0900-aquarium.md", "# Aquarium lamp\n\nA timer for the lamp.")
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 40, "homelab", "are the backups done", "Yes, at two.", "")
+    write_local_exchange(store, datetime(2026, 12, 12, 20, 0), None, "what is a zebrafish", "A small striped fish.", False)
+
+    kinds = {(i.kind, i.id) for i in index.find("backups")}
+    assert kinds == {("state", "homelab/state"), ("decision", "homelab/decisions/0001-nightly-backups"),
+                     ("decision", "garden/decisions/0001-drip-backups"),
+                     ("session", "homelab/sessions/2026-12-14-1030-slow-backups"),
+                     ("exchange", "homelab/conversations/2026-12-15#e0900")}  # never the superseded decision
+    assert "homelab/decisions/0002-weekly-backups" in {i.id for i in index.find("backups", superseded=True)}
+    assert {i.id for i in index.find("backups", project="homelab", kinds=["session", "exchange"])} == {
+        "homelab/sessions/2026-12-14-1030-slow-backups", "homelab/conversations/2026-12-15#e0900"}
+    assert [i.id for i in index.find("lamp")] == ["sessions/2026-12-13-0900-aquarium"]
+    fish = index.find("zebrafish")[0]
+    assert (fish.kind, fish.project, fish.at, fish.title, fish.body, fish.status) == (
+        "exchange", None, "2026-12-12T20:00", "what is a zebrafish", "A small striped fish.", "Local model")
+
+    # Without words, newest first; by dates, both ends included
+    newest = index.find(kinds=["session", "exchange"])
+    assert [i.at for i in newest] == ["2026-12-15T09:00", "2026-12-14T10:30", "2026-12-13T09:00", "2026-12-12T20:00"]
+    assert [i.at for i in index.find(since=date(2026, 12, 13), until=date(2026, 12, 14), kinds=["session", "exchange"])] == [
+        "2026-12-14T10:30", "2026-12-13T09:00"]
+    assert len(index.find(limit=2)) == 2
+
+
+def test_get_reads_one_note_by_its_id(store, index):
+    write_exchange(store, datetime(2026, 12, 15, 9, 0), 40, None, "is it raining", "No.", "")
+    assert index.get("homelab/decisions/0003-zigbee-channel").title == "Use Zigbee channel 25"
+    assert index.get("conversations/2026-12-15#e0900").body == "No."
+    assert index.get("homelab/decisions/0099-none") is None
+
+
+def test_the_index_is_rebuilt_when_a_log_changes(store, index):
+    assert index.find("zebrafish") == []
+    write_local_exchange(store, datetime(2026, 12, 12, 20, 0), None, "what is a zebrafish", "A fish.", False)
+    assert len(index.find("zebrafish")) == 1
+
+
+def test_an_index_from_an_older_version_is_rebuilt(store, index):
+    import sqlite3
+    os.makedirs(os.path.dirname(index.path), exist_ok=True)
+    db = sqlite3.connect(index.path)
+    db.executescript("CREATE VIRTUAL TABLE decisions USING fts5(title); CREATE TABLE built (signature TEXT NOT NULL)")
+    db.execute("INSERT INTO built VALUES (?)", [store.memory_signature()])
+    db.commit()
+    db.close()
+    assert len(index.search("homelab", "backups")) == 1
+
+
 # Checking for real names
 
 @pytest.fixture
@@ -213,7 +267,7 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
 
 ## 09:05 · conversation 31
 
-**You:** what is elliptic curve cryptography
+**You:** what is elliptic curve cryptography ^e0905
 
 **Claude:** A way to sign data.
 
@@ -224,17 +278,17 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
 >
 > Mostly safe.
 
-**You, 09:06:** is it safe
+**You, 09:06:** is it safe ^e0906
 
 **Claude:** Mostly.
 
-**You, 09:40:** back to curves
+**You, 09:40:** back to curves ^e0940
 
 **Claude:** Sure.
 
 ## 09:50 · conversation 36
 
-**You:** still there?
+**You:** still there? ^e0950
 
 **Claude:** Yes."""
     assert (tmp_path / "notes" / project).read_text() == """\
@@ -242,7 +296,7 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
 
 ## 09:30 · conversation 35
 
-**You:** should backups move
+**You:** should backups move ^e0930
 
 **Claude:** Yes, to <HOST-1>.
 
@@ -251,10 +305,10 @@ def test_exchanges_go_in_their_project_s_log_for_the_day_under_their_conversatio
 
 Proposed [decision 0003](../decisions/0003-move-backups.md), for review.
 
-**You, 09:31:** when
+**You, 09:31:** when ^e0931
 
 **Claude:** Tonight."""
-    assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n")
+    assert (tmp_path / "notes" / later).read_text().startswith("# Conversations, Sunday 6 December 2026\n\n## 00:01 · conversation 31\n\n**You:** one more ^e0001\n")
     assert store.projects() == ["garden", "homelab"]  # the log folders aren't projects
 
 
@@ -271,35 +325,35 @@ def test_the_local_model_s_answers_go_in_the_log_beside_claude_s(store, tmp_path
 
 ## 09:00 · conversation 31
 
-**You:** what is a vlan
+**You:** what is a vlan ^e0900
 
 **Claude:** A separate network.
 
 ## 09:05 · local conversation
 
-**You:** diagnose yourself
+**You:** diagnose yourself ^e0905
 
 **Local model:** I'm fine. The cache is warm.
 
-**You, 09:06:** are you sure
+**You, 09:06:** are you sure ^e0906
 
 **Local model:** Yes.
 
 ## 09:07 · conversation 31
 
-**You:** and a subnet
+**You:** and a subnet ^e0907
 
 **Claude:** A range of addresses.
 
 ## 09:08 · local conversation
 
-**You:** hello
+**You:** hello ^e0908
 
 **Local model:** Hi.
 
 ## 09:09 · local conversation
 
-**You:** new one
+**You:** new one ^e0909
 
 **Local model:** Sure."""
 
@@ -313,10 +367,23 @@ def test_the_logs_are_read_back_as_exchanges(store):
     write_local_exchange(store, at(6, 8, 0), None, "diagnose yourself", "I'm fine.", False)
     assert read_exchanges(store, date(2026, 12, 5)) == [
         Exchange(at(5, 9, 0), "homelab", "should backups move", "Claude", "Yes, to <HOST-1>.",
-                 "## Why\n\nIt has room.\n\n> quoted"),
-        Exchange(at(5, 9, 1), "homelab", "when", "Claude", "Tonight.", ""),
-        Exchange(at(6, 8, 0), None, "diagnose yourself", "Local model", "I'm fine.", "")
+                 "## Why\n\nIt has room.\n\n> quoted", "homelab/conversations/2026-12-05", "e0900"),
+        Exchange(at(5, 9, 1), "homelab", "when", "Claude", "Tonight.", "", "homelab/conversations/2026-12-05", "e0901"),
+        Exchange(at(6, 8, 0), None, "diagnose yourself", "Local model", "I'm fine.", "", "conversations/2026-12-06", "e0800")
     ]
+
+
+def test_exchanges_in_the_same_minute_get_their_own_anchors_and_old_ones_their_place(store, tmp_path):
+    for question in ("one", "two", "three"):
+        write_exchange(store, datetime(2026, 12, 5, 9, 5), 31, None, question, "Yes.", "")
+    assert [e.id for e in read_exchanges(store, date(2026, 12, 5))] == [
+        "conversations/2026-12-05#e0905", "conversations/2026-12-05#e0905-2", "conversations/2026-12-05#e0905-3"]
+    (tmp_path / "notes" / "conversations" / "2026-12-04.md").write_text(
+        "# Conversations\n\n## 08:00 · conversation 1\n\n**You:** old\n\n**Claude:** Yes.\n\n"
+        "**You, 08:02:** older\n\n**Claude:** No.")
+    old = read_exchanges(store, date(2026, 12, 4))[:2]
+    assert [(e.id, e.question, e.when.minute) for e in old] == [
+        ("conversations/2026-12-04#n1", "old", 0), ("conversations/2026-12-04#n2", "older", 2)]
 
 
 def test_a_conversation_log_needs_the_notes_repo(tmp_path):
