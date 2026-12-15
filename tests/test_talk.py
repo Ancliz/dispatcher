@@ -206,3 +206,41 @@ def test_an_idle_just_after_the_listen_opened_leaves_it_alone():
         await settle(t)  # it never reported the listen ending: asked again once a listen can't still be open
         return early, [c[1] for c in home.calls]
     assert asyncio.run(main()) == ([], ["start_conversation"])
+
+def stopped(t, states, then=("idle", "responding")):
+    """A reply stopped while it was still being written: Home Assistant goes idle when the satellite says
+    it's finished, then to responding once the reply is written, and never back."""
+    for state in ("processing", *then):
+        states["assist_satellite.study"] = state
+        t.changed("assist_satellite.study", state)
+
+
+def test_a_reply_stopped_while_it_s_still_being_written_is_listened_after():
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        stopped(t, states)
+        await settle(t)
+        early = [c[1] for c in home.calls]
+        # An ordinary reply that's still being spoken isn't cut off
+        t.asked = None
+        stopped(t, states, ("responding",))
+        await settle(t)
+        return early, [c[1] for c in home.calls]
+    assert asyncio.run(main()) == (["start_conversation"], ["start_conversation"])
+
+
+def test_an_announcement_just_after_a_stopped_reply_doesn_t_end_the_conversation():
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        home.fail = True  # Home Assistant refuses while it's announcing
+        stopped(t, states)
+        await settle(t)
+        refused = t.on
+        home.fail = False
+        states["assist_satellite.study"] = "idle"
+        t.changed("assist_satellite.study", "idle")  # the announcement has finished
+        await settle(t)
+        return refused, t.on, [c[1] for c in home.calls]
+    assert asyncio.run(main()) == (True, True, ["start_conversation", "start_conversation"])
