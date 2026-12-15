@@ -22,6 +22,7 @@ from dispatcher.service.projects import Projects
 from dispatcher.tools.monitoring import Monitoring
 from dispatcher.tools.toolbox import Toolbox
 from dispatcher.voice.commands import Voice
+from dispatcher.voice.status import Status
 
 log = logging.getLogger("dispatcher")
 
@@ -75,8 +76,9 @@ class Dispatcher:
         self.monitoring = Monitoring(args.prometheus_url, args.loki_url)
         self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway,
                                self.house, self.monitoring.tools())
+        self.status = Status(self.jobs, args.primer_url)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
-                           self.toolbox)
+                           self.toolbox, self.status)
         self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for, self.toolbox.names,
                               lambda: self.house.local_only, args.conversations)
         self.memory_server = MemoryServer(args.mcp_token, self.toolbox, self.notes, self.index) if args.mcp_token else None
@@ -156,3 +158,4 @@ class Dispatcher:
         await self.house.stop()
         await self.claude.close()
         await self.monitoring.close()
+        await self.status.close()

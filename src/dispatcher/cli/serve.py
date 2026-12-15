@@ -67,6 +67,8 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
                    help="Prometheus, for the local model's monitoring tools; empty for none")
     p.add_argument("--loki-url", default=env("DISPATCH_LOKI_URL", ""),
                    help="Loki, for the local model's log tools; empty for none")
+    p.add_argument("--primer-url", default=env("DISPATCH_PRIMER_URL", ""),
+                   help="ollama-primer, for saying whether the local model is up and what it's doing; empty for none")
     p.add_argument("--no-embeddings", dest="embeddings", action="store_false",
                    default=env("DISPATCH_EMBEDDINGS", "1").lower() not in ("0", "false", "no", "off"),
                    help="search the notes by words only, without the embedding model that finds them by meaning")

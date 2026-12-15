@@ -134,7 +134,7 @@ def args(tmp_path, url):
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
         conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3,
-        local_entity="input_boolean.claude_local_only", plugins=[], prometheus_url="", loki_url="",
+        local_entity="input_boolean.claude_local_only", plugins=[], prometheus_url="", loki_url="", primer_url="",
         embeddings=False, models=str(tmp_path / "models"), models_offline=True, mcp_token="")
 
 

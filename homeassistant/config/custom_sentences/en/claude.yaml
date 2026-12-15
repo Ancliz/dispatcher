@@ -105,6 +105,75 @@ intents:
           - "none of them"
         slots:
           project: "neither"
+  # How the services are, answered by the dispatcher and ollama-primer, so they work while the language
+  # model is busy or down. Each names what it's about, so everyday questions aren't caught
+  ServiceStatus:
+    data:
+      - sentences:
+          - "is <llm> [still] (reachable|up [and running]|online|offline|down|alive|available|okay|working|responding|loaded) [right now]"
+          - "can you (reach|ping) <llm>"
+          - "(check|ping) [on] <llm>"
+          - "<llm> status"
+          - "[what's|what is] the status of <llm>"
+        slots:
+          about: llm
+      - sentences:
+          - "is it [still] thinking"
+        slots:
+          about: thinking
+      - sentences:
+          - "is <llm> [still] (thinking|busy|idle|doing anything) [right now]"
+          - "(what's|what is) <llm> (doing|up to|working on)"
+        slots:
+          about: llm_doing
+      - sentences:
+          - "when did <llm> [last] (start|begin|run|get) [its|the|a] [last|latest|current] (job|question|request)"
+          - "when did it [last] (start|begin|run|get) (its|the|a) [last|latest|current] (job|question|request)"
+          - "when did its (last|latest|current) (job|question|request) start"
+          - "when was <llm> last used"
+        slots:
+          about: llm_last
+      - sentences:
+          - "how long has <llm> been (running|thinking|working|going|busy)"
+          - "how long has it been thinking"
+          - "how long (has|did) (its|<llm>'s) (last|latest|current) (job|question|request|answer) (been running|been going|take)"
+        slots:
+          about: llm_running
+      - sentences:
+          - "how (fast|slow|quick) is <llm> [running]"
+        slots:
+          about: llm_speed
+      - sentences:
+          - "(what|which) model is <llm> [running|using]"
+          - "(what|which) (llm|language model|local model) is (running|loaded)"
+        slots:
+          about: llm_model
+      - sentences:
+          - "when did <llm> last (fail|crash|go down)"
+          - "has <llm> (failed|crashed) [recently|lately]"
+        slots:
+          about: llm_failure
+      - sentences:
+          - "is <claude> [still] (thinking|busy|working|idle|doing anything) [right now]"
+          - "(what's|what is) <claude> (doing|up to|working on)"
+        slots:
+          about: claude
+      - sentences:
+          - "when did <claude> [last] (start|begin|run|get) [its|his|the|a] [last|latest|current] (job|question|request)"
+          - "when was <claude> last used"
+        slots:
+          about: claude_last
+      - sentences:
+          - "how long has <claude> been (running|thinking|working|going|busy)"
+          - "how long did <claude> take"
+          - "how long did <claude>'s (last|latest) (job|question|answer) take"
+        slots:
+          about: claude_running
+      - sentences:
+          - "is (anything|something) waiting (for|on) me"
+          - "(does|has) <claude> (need|have|got) anything (from|for) me"
+        slots:
+          about: waiting
 lists:
   request:
     wildcard: true
@@ -115,3 +184,5 @@ lists:
 expansion_rules:
   # How speech-to-text tends to hear the name
   claude: "(claude|claud|clyde)"
+  # The local language model, with how "LLM" tends to be written down
+  llm: "[the|my|our] (llm|l l m|l.l.m.|lm|local llm|language model|local [language] model|llama server)"

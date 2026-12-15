@@ -21,7 +21,7 @@
 | `homeassistant/` | Home Assistant's API, and reading the home's names |
 | `announce/` | Where answers go (`targets.yaml`), and saying them there |
 | `house/` | Following Home Assistant: the satellites, the dropdowns, local only and conversation mode |
-| `voice/` | The voice commands, and their fixed replies |
+| `voice/` | The voice commands, their fixed replies, and how the services are |
 | `tools/` | The local model's tools: running a call and asking for a spoken yes, the core's tools (the notes projects, the jobs, where answers go), and monitoring over Prometheus and Loki |
 | `plugins/` | Loading the plugins named in `DISPATCH_PLUGINS`, and what each is given |
 

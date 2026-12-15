@@ -46,6 +46,7 @@ Home Assistant only passes each command on and speaks the answer.
 | "Let's talk", "keep listening" | Turns conversation mode on: the satellite keeps listening after every reply (see [Conversation mode](#conversation-mode)) |
 | "That's all", "stop listening", "we're done" | Turns conversation mode off |
 | "The {project} one", "neither of them" | Answers "which project is that about?" |
+| "Is the LLM reachable?", "is it thinking?", "is Claude busy?" | Says how the services are, without the language model (see [How things are](#how-things-are)) |
 | "Claude, tell me more", "follow up with Claude, {question}" | Continues the last answer's conversation, in its project |
 
 The acknowledgement plays at once: each is fixed text, so Home Assistant caches its speech after its first use. The answer follows
@@ -239,6 +240,31 @@ Approving a held job isn't a tool. "Send it anyway" stays the way to send one.
 The routing check takes the tool scripts from the package even before Home Assistant has them, and
 reports a call to one by its tool's name, so a case such as `{say: "cancel the Opus one", route:
 list_jobs}` checks it. The model's choice among these scripts hasn't been measured yet.
+
+## How things are
+
+Questions about the services themselves are answered by the dispatcher, not the language model, so they work
+while it's busy or down. They match Home Assistant's `ServiceStatus` sentences, which send the `status` action
+with what it's `about`:
+
+| Say | `about` | Answer |
+| --- | --- | --- |
+| "Is the LLM reachable?", "is the LLM down?" | `llm` | Whether it's up, loading or not answering, and whether it's busy |
+| "Is it thinking?" | `thinking` | The same as the next, and whether Claude is working too |
+| "What's the LLM doing?", "is the LLM busy?" | `llm_doing` | Reading the question, thinking, answering or waiting on a tool, and for how long |
+| "When did it start its last job?" | `llm_last` | When, and how long it took |
+| "How long has the LLM been running?", "how long did its last job take?" | `llm_running` | How long so far, or how long the last one took |
+| "How fast is the LLM?" | `llm_speed` | Tokens a second in its last answer |
+| "What model is the LLM running?" | `llm_model` | The name llama-server gives it |
+| "When did the LLM last fail?" | `llm_failure` | When, and why |
+| "Is Claude thinking?", "what's Claude working on?" | `claude` | What kind of job and for how long, and what's waiting. Claude Code's jobs count |
+| "When did Claude start its last job?" | `claude_last` | What kind, when, and how long it took |
+| "How long has Claude been working?", "how long did Claude take?" | `claude_running` | How long so far, or how long the last one took |
+| "Is anything waiting for me?" | `waiting` | How many questions are held for "send it anyway" |
+
+The answers about the language model come from ollama-primer, which every one of its requests from Home Assistant
+goes through: set `DISPATCH_PRIMER_URL` to its address. Put another way than these sentences, a question still
+reaches the primer, which answers the ones it knows itself. They work while local only is on.
 
 ## Local only
 
