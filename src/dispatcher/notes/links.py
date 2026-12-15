@@ -26,7 +26,7 @@ log = logging.getLogger("dispatcher.notes")
 WRITABLE = ("decision", "session", "state")
 # How each kind is named in a link's line
 KIND_WORDS = {"state": "where the project stands", "decision": "decision", "session": "work session",
-              "exchange": "conversation", "commit": "commit"}
+              "exchange": "conversation", "commit": "commit", "fact": "fact"}
 # Related notes written into a new note
 RELATED_SHOWN = 3
 

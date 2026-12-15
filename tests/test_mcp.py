@@ -78,7 +78,7 @@ def test_it_starts_a_session_and_lists_its_tools(tmp_path):
     assert note == (202, None)
     assert ping == (200, {"jsonrpc": "2.0", "id": 3, "result": {}})
     listed = {t["name"]: t for t in tools[1]["result"]["tools"]}
-    assert set(listed) == {"search_memory", "read_memory", "link_memory", "propose_decision"}
+    assert set(listed) == {"search_memory", "read_memory", "remember", "link_memory", "propose_decision"}
     assert listed["link_memory"]["inputSchema"] == {
         "type": "object", "required": ["source", "target", "why"], "additionalProperties": False,
         "properties": listed["link_memory"]["inputSchema"]["properties"]}
@@ -165,3 +165,13 @@ def test_without_a_token_there_s_no_memory_server(tmp_path):
 
     status, _ = serve_memory(tmp_path, body, token="")
     assert status == 404
+
+def test_it_remembers_facts_redacted(tmp_path):
+    async def body(url, d):
+        return await call(url, "remember", fact="Robin keeps the fileserver key in the shed, mail robin@example.com")
+
+    said, failed = serve_memory(tmp_path, body)
+    assert not failed and said.startswith("Remembered: Robin keeps the fileserver key in the shed")
+    assert "robin@example.com" not in said  # secrets stay out of what goes to Claude Code
+    kept = (tmp_path / "notes" / "facts.md").read_text()
+    assert "<PERSON-1> keeps the <HOST-1> key in the shed, mail <EMAIL-1>" in kept

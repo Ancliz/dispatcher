@@ -8,6 +8,7 @@ An item's id is where it is in the notes repo, without .md, so it's also a link 
     homelab/sessions/2026-12-14-1030-slow-backups  a session note (sessions/... in no project)
     homelab/conversations/2026-12-05#e0905         one exchange in a day's log (conversations/... in none)
     commits/render-box/3f2a9c1b7d4e                a commit, from claude-runner (not a file in the repo)
+    homelab/facts#f202612150905                    a fact the household asked to be remembered (facts#... in none)
 
 Notes link to each other with standard Markdown links, relative to their file, and to one exchange
 with its Obsidian block anchor: [the answer](../conversations/2026-12-05.md#^e0905). A decision or
@@ -24,12 +25,13 @@ import yaml
 
 from dispatcher.notes import NotesError
 from dispatcher.notes.conversations import LINK, read_exchanges
+from dispatcher.notes import facts
 from dispatcher.notes.decisions import FRONTMATTER
 from dispatcher.notes.repo import SESSION_NAME, SESSIONS, Notes, title
 
 log = logging.getLogger("dispatcher.notes")
 
-KINDS = ("state", "decision", "session", "exchange", "commit")
+KINDS = ("state", "decision", "session", "exchange", "commit", "fact")
 
 RELATED_START = "<!-- related: links added by the dispatcher; edit outside these lines -->"
 RELATED_END = "<!-- /related -->"
@@ -153,6 +155,7 @@ def items(notes: Notes) -> list[Item]:
                        links_in(f"{project}/decisions/{d.name}", d.body)) for d in notes.decisions(project)]
         found += sessions(notes, project)
     found += sessions(notes, None)
+    found += [Item("fact", f.id, f.project, f.when.isoformat(timespec="minutes"), f.text, "") for f in facts.every(notes)]
     for e in read_exchanges(notes, date.min):
         body = e.said if not e.full else f"{e.said}\n\n{e.full}"
         found.append(Item("exchange", e.id, e.project, e.when.isoformat(timespec="minutes"), e.question, body, e.who,

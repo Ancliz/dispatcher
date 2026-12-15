@@ -38,8 +38,8 @@ INSTRUCTIONS = (
     "work sessions, and every question asked by voice and its answer, from any model. Search it whenever the "
     "user refers to something from before, or before deciding something that may have been decided already. "
     "Notes are named by ids that are their paths in the notes repo; read_memory shows a note's links. Link "
-    "notes that belong together, and propose a decision when something is settled: both are left for the "
-    "household to review.")
+    "notes that belong together, propose a decision when something is settled, and remember a fact the user "
+    "asks to be remembered: all are left for the household to review.")
 
 # JSON-RPC's error codes
 PARSE_ERROR, INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS = -32700, -32600, -32601, -32602
@@ -64,7 +64,8 @@ class MemoryServer:
         self.tools = {tool.name: tool for tool in self.make_tools()}
 
     def make_tools(self) -> list[Tool]:
-        read = [self.toolbox.core["search_memory"], self.toolbox.core["read_memory"]]
+        # Forgetting isn't here: it waits for a spoken yes, which only a satellite can hear
+        read = [self.toolbox.core[name] for name in ("search_memory", "read_memory", "remember")]
         note = {"type": "string", "description": "A note's id, as search_memory or read_memory gives it"}
         return [
             *read,

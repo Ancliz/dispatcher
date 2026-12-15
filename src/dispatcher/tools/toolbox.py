@@ -20,7 +20,8 @@ from dispatcher.claude.prompt import Route
 from dispatcher.house.selects import Selects
 from dispatcher.jobs import Conflict, NotFound
 from dispatcher.jobs.store import Jobs
-from dispatcher.notes import NotesError
+from dispatcher.notes import NotesError, facts
+from dispatcher.notes.facts import Fact
 from dispatcher.notes.index import RECALLED, Index, recall_cutoff
 from dispatcher.notes.memory import Item
 from dispatcher.notes.repo import Notes
@@ -52,7 +53,8 @@ RECALL_INTRO = ("Notes from the shared memory that may be what the user means. T
 RECALL_TEXT = 250
 
 # The kinds of note, as the tools name them
-KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state", "commit": "commit"}
+KIND_NAMES = {"decision": "decision", "conversation": "exchange", "session": "session", "state": "state", "commit": "commit",
+              "fact": "fact"}
 
 
 def model_name(model: str) -> str:
@@ -96,7 +98,7 @@ def described(item: Item, body: str) -> str:
     said = f"{when:%A %-d %B %Y}" + (f", {when:%H:%M}" if "T" in item.at else "")
     what = {"decision": f"decision, {item.status}", "exchange": f"asked, and {item.status} answered",
             "session": "work session", "state": "where the project stands",
-            "commit": f"commit in {item.status}"}.get(item.kind, item.kind)
+            "commit": f"commit in {item.status}", "fact": "remembered"}.get(item.kind, item.kind)
     where = f", in {item.project}" if item.project else ""
     lines = [f"{item.id} ({what}, {said}{where})", f"  {short(item.title, 200)}"]
     lines += [f"  {line}" for line in body.strip().splitlines()]
@@ -119,6 +121,7 @@ class Toolbox:
         self.gateway = gateway
         self.confirmer = confirmer
         self.extra: dict[str, Tool] = {}  # plugins' tools, by name
+        self.forgetting: Fact | None = None  # the fact a "forget" is waiting for a yes on
         self.core = {tool.name: tool for tool in [*self.tools(), *more]}
 
     def names(self) -> frozenset[str]:
@@ -176,13 +179,21 @@ class Toolbox:
                  "thing; without, the newest. Each comes with its id, for read_memory.", self.search_memory,
                  {"query": {"type": "string", "description": "What to look for, with other words for the same thing"},
                   "project": project,
-                  "kind": {"type": "string", "description": "Only decision, conversation, session, state or commit notes"},
+                  "kind": {"type": "string", "description": "Only decision, conversation, session, state, commit or fact notes"},
                   "since": {"type": "string", "description": "Only notes from this date, as 2026-12-15"},
                   "until": {"type": "string", "description": "Only notes up to this date, as 2026-12-15"}}),
             Tool("read_memory", "Read one note in full by the id search_memory gave, with the ids of the notes it links "
                  "to, that link to it, and that are like it, to read next; or everything asked and answered on one "
                  "day, given as 2026-12-15.", self.read_memory,
                  {"id": {"type": "string", "description": "A note's id, or a date"}}, ("id",)),
+            Tool("remember", "Remember a fact the user asks to be remembered, such as where something is kept, in the "
+                 "shared memory, for any model to find later.", self.remember,
+                 {"fact": {"type": "string", "description": "The fact, as a sentence that makes sense on its own later"},
+                  "project": {"type": "string", "description": "The project it's about, only if the user named one"}},
+                 ("fact",)),
+            Tool("forget", "Forget a remembered fact: the newest, or one by the id search_memory gave. It waits for a "
+                 "spoken yes.", self.forget, {"id": {"type": "string", "description": "The fact's id; leave it out for the newest"}},
+                 (), self.ask_forget),
             Tool("list_jobs", "List the jobs that are queued, held, running or recently finished, newest first, "
                  "with each one's number, kind, model, how long ago, project, what was asked and the answer.", self.list_jobs),
             Tool("cancel_job", "Cancel a job that's queued, held or running, by its number from list_jobs. It "
@@ -325,6 +336,51 @@ class Toolbox:
             if job["error"]:
                 lines.append(f"  Failed: {short(job['error'])}")
         return "\n".join(lines) or "There are no jobs."
+
+    async def remember(self, given: dict[str, Any]) -> str:
+        project = self.project(given) if given.get("project", "").strip() else None
+        text = " ".join(given["fact"].split())
+        if not text:
+            raise ToolError("say what to remember")
+        try:
+            # Notes hold only redacted text; this one stays, so its new names are kept for restoring
+            redacted = self.gateway().redact(text).text
+        except PrivacyGatewayError:
+            raise ToolError("the redaction gateway can't run, so nothing can be written to the memory") from None
+        try:
+            fact = facts.write(self.notes, datetime.now(), project, redacted)
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        where = f" in {fact.project}" if fact.project else ""
+        return f"Remembered{where}: {fact.text}"
+
+    def fact_to_forget(self, given: dict[str, Any]) -> Fact:
+        id = given.get("id", "").strip()
+        try:
+            known = facts.every(self.notes)
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        if not known:
+            raise ToolError("there are no remembered facts")
+        if not id:
+            return known[-1]
+        found = next((f for f in known if f.id == id), None)
+        if found is None:
+            raise ToolError(f"there's no fact {id}; search_memory with kind fact gives the ids")
+        return found
+
+    async def ask_forget(self, given: dict[str, Any]) -> str:
+        """Fixes which fact, so one remembered before the yes isn't the one forgotten."""
+        self.forgetting = self.fact_to_forget(given)
+        return f"Forget that {short(self.forgetting.text, 120).rstrip('.')}?"
+
+    async def forget(self, given: dict[str, Any]) -> str:
+        fact, self.forgetting = self.forgetting or self.fact_to_forget(given), None
+        try:
+            gone = facts.remove(self.notes, fact)
+        except NotesError as err:
+            raise ToolError(str(err)) from None
+        return "Okay, I've forgotten that." if gone else "That fact was already gone."
 
     async def ask_cancel(self, given: dict[str, Any]) -> str:
         job_id = given["job"]

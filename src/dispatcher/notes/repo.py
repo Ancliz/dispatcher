@@ -21,6 +21,8 @@ CONVERSATIONS = "conversations"
 # The folder a project's session notes are written to, one file a session
 SESSIONS = "sessions"
 SESSION_NAME = re.compile(r"\d{4}-\d\d-\d\d-\d{4}(?:-[a-z0-9-]+)?\.md")
+# The file facts are kept in (see facts.py): in the project's folder, or at the top for no project
+FACTS = "facts.md"
 
 
 def project_folder(name: str) -> str | None:
@@ -119,9 +121,15 @@ class Notes:
         return "\n".join(parts)
 
     def memory_signature(self) -> str:
-        """Changes whenever any note is added, removed or edited: signature() and the session notes and
-        conversation logs, in the projects and outside them."""
+        """Changes whenever any note is added, removed or edited: signature() and the session notes,
+        conversation logs and facts, in the projects and outside them."""
         parts = [self.signature()]
+        for where in [*(f"{p}/{FACTS}" for p in self.projects()), FACTS]:
+            try:
+                st = os.stat(os.path.join(self.root, *where.split("/")))
+            except OSError:
+                continue
+            parts.append(f"{where}:{st.st_mtime_ns}:{st.st_size}")
         for where in [*(f"{p}/{f}" for p in self.projects() for f in (SESSIONS, CONVERSATIONS)), SESSIONS, CONVERSATIONS]:
             folder = os.path.join(self.root, *where.split("/"))
             try:

@@ -226,7 +226,7 @@ script:
         selector:
           text:
       kind:
-        description: Only decision, conversation, session, state or commit notes. Leave it out for all.
+        description: Only decision, conversation, session, state, commit or fact notes. Leave it out for all.
         selector:
           text:
       since:
@@ -271,6 +271,59 @@ script:
             tool: read_memory
             input:
               id: "{{ id }}"
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  remember:
+    alias: Remember a fact
+    description: >-
+      Remembers a fact in the shared memory, such as where something is kept. Call it when the user asks
+      you to remember something.
+    icon: mdi:brain
+    mode: parallel
+    fields:
+      fact:
+        description: The fact, as a sentence that makes sense on its own later.
+        required: true
+        selector:
+          text:
+      project:
+        description: The project it's about, only if the user named one.
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: remember
+            input: >-
+              {{ {'fact': fact, 'project': project | default('')} }}
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  forget:
+    alias: Forget a fact
+    description: >-
+      Forgets a remembered fact: the newest, or one by its id from search_memory. Only when the user asks
+      to forget something. The satellite asks the user to confirm, so say only what this returns.
+    icon: mdi:brain
+    mode: parallel
+    fields:
+      id:
+        description: The fact's id. Leave it out for the newest.
+        selector:
+          text:
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: forget
+            input: >-
+              {{ {'id': id | default('')} }}
         response_variable: result
       - stop: Done
         response_variable: result

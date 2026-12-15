@@ -69,7 +69,7 @@ the conversation agent's instructions (Settings → Voice assistants → the age
 ```text
 You work with Claude, a more capable assistant outside the house.
 Handle the house yourself: devices, climate, music, volume, timers, lists, the time and date, greetings and thanks.
-Read the shared memory yourself with its scripts: projects and how they stand, decisions, earlier conversations, jobs (and cancelling one), and where answers go. Whenever the user refers to something from before, call script__search_memory, then script__read_memory for more.
+Read the shared memory yourself with its scripts: projects and how they stand, decisions, earlier conversations, jobs (and cancelling one), and where answers go. Whenever the user refers to something from before, or asks where something is kept, call script__search_memory, then script__read_memory for more. When the user asks you to remember something, call script__remember; to forget it, script__forget.
 Check the house's computers and network yourself with script__whats_down, script__recent_restarts, script__host_status, script__network_status, script__log_errors and script__search_logs. For why something restarted, call script__recent_restarts, then script__search_logs up to that time.
 Answer from what a script returns, briefly.
 Everything else goes to Claude, even when you know the answer: call script__ask_claude with exactly what the user said, then say only what it returns. That includes facts, the weather, advice, jokes, stories, plans, anything technical, work on a project, and follow-ups to Claude's answers, including after a short acknowledgement such as "On it". The general knowledge questions mentioned further down go to Claude too.
@@ -158,6 +158,8 @@ use them.
 | `list_projects` | The notes projects, and which one new questions go in |
 | `read_project` | A project's `state.md` and its decisions |
 | `search_memory` | Searches every note (states, decisions, work sessions, and what was asked and answered by either model) by words, project, kind (`decision`, `conversation`, `session`, `state`) and dates (`since`, `until`). With words, the 6 best matches; without, the newest. Each comes with its id |
+| `remember` | Keeps a fact in the memory, redacted, in the named project's `facts.md` or the top one (see [Facts](notes.md#facts)) |
+| `forget` | Forgets the newest fact, or one by its id, after a spoken yes, so "forget that" works after `remember` |
 | `read_memory` | One note in full by its id, with the ids of the notes it links to, that link to it and that are like it in meaning; or every exchange on a day given as `2026-12-15` |
 | `list_jobs` | The jobs that are queued, held or running, and the latest 8 finished: each one's number, model ("think, on Opus 5.5 at high effort"), age, project, request and answer |
 | `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |

@@ -183,6 +183,31 @@ An exchange logged before anchors were added has no block id in its log, so a li
 place in the log) is followed by the index and `read_memory`, but Obsidian opens the day's log at the
 top rather than at the exchange. Old logs aren't rewritten to add the ids.
 
+## Facts
+
+"Remember the shed key is under the pot": the local model calls `remember`, and the fact goes, redacted,
+as one dated line in `facts.md`, in the project if one was named, or at the top of the repo:
+
+```markdown
+# Facts
+
+Things the household asked to be remembered, newest last.
+
+- 2026-12-15 09:05: The shed key is under the pot. ^f202612150905
+```
+
+Each fact is a note (`kind: fact`), with the id `facts#f202612150905`, so search finds it, and recall
+can offer it unasked: "where's the shed key?" brings it back. Facts are short, so recall is less sure
+of them: measured on 2026-12-15 with three made-up facts, "where's the shed key" (0.79) and "what's the
+wifi password" (0.74) were recalled, "where did I put the spare fuses" (0.72) wasn't, and "is the
+fridge door open" (0.75) wrongly brought back the fact that mentions the fridge. A recalled note is
+offered for the model to use only if it fits, and the instructions have it search the memory when
+asked where something is kept, which finds what recall misses. "Forget that" calls `forget`, which forgets
+the newest fact, or one by its id, after a spoken yes on the satellite, as cancelling a job does; the
+fact is the one asked about, even if another is remembered before the yes. There's no fixed sentence
+for remembering: "remember that thing about the garage?" is a question, which only the model can tell
+apart. Claude Code remembers through the memory server, but can't forget.
+
 ## Commits
 
 The commits in the household's code are notes too, so "why does the router do this?" finds the commit
@@ -210,11 +235,13 @@ rebuild takes about 35 ms.
 
 ## The memory server, for Claude Code
 
-The dispatcher serves the memory to Claude Code as an MCP server at `/mcp`, with four tools:
-`search_memory` and `read_memory` (the local model's own), `link_memory` (a link with why, in the
-first note's related block) and `propose_decision` (written as `proposed`, with `proposed_by: Claude
-Code`, and given a related block). Its instructions tell Claude Code to search whenever something from
-before comes up, link notes that belong together, and propose a decision when something is settled.
+The dispatcher serves the memory to Claude Code as an MCP server at `/mcp`, with five tools:
+`search_memory`, `read_memory` and `remember` (the local model's own), `link_memory` (a link with
+why, in the first note's related block) and `propose_decision` (written as `proposed`, with
+`proposed_by: Claude Code`, and given a related block). Its instructions tell Claude Code to search
+whenever something from before comes up, link notes that belong together, propose a decision when
+something is settled, and remember a fact when asked to. Forgetting isn't there: it waits for a spoken
+yes, which only a satellite can hear.
 
 - **Who can reach it:** every request needs the bearer token, `DISPATCH_MCP_TOKEN`; without it set, there's
   no `/mcp`. A request with an `Origin` header, which only a browser sends, is refused, so a web page
@@ -224,7 +251,7 @@ before comes up, link notes that belong together, and propose a decision when so
   notes go as stored, with placeholders. What it writes is fully redacted, like every note, and left
   uncommitted for review.
 - **By voice:** claude-runner gives each session the server, when it has the token as
-  `CLAUDE_RUNNER_MEMORY_TOKEN`, and allows its four tools.
+  `CLAUDE_RUNNER_MEMORY_TOKEN`, and allows its five tools.
 - **At the keyboard,** once for every project:
 
   ```sh

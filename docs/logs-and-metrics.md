@@ -75,6 +75,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `mcp_called` | info | `tool`, `ok`: a memory server tool was called; never what with, or what it returned |
 | `mcp_refused` | warning | `reason` (`token` or `origin`): a request to the memory server was refused |
 | `memory_related` | info | `hits`, `best`: notes like one note were found, for its related block or read_memory |
+| `fact_remembered` | info | `project`, `file`: a fact was added to a facts file |
+| `fact_forgotten` | info | `project`, `file`: a fact was taken out, after a spoken yes |
 | `note_linked` | info | `source`, `target`, `added`: a link was added to a note's related block |
 | `notes_related` | info | `note`, `related`: a new note was given its related block |
 | `decision_cited` | info | `note`, `source`: a decision was given the line saying where it came from |

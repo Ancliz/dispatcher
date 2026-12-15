@@ -14,7 +14,8 @@ RECALLED_CHARS = 1500
 
 # What each kind of note is called in a brief
 KIND_WORDS = {"state": "Where the project stood", "decision": "A decision", "session": "A work session",
-              "exchange": "An earlier question and its answer", "commit": "A commit"}
+              "exchange": "An earlier question and its answer", "commit": "A commit",
+              "fact": "A fact the household asked to be remembered"}
 
 
 @dataclass(frozen=True)

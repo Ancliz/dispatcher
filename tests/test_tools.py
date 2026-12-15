@@ -115,7 +115,7 @@ def use(box, name, **given):
 
 
 def test_every_tool_is_offered(box):
-    assert box.toolbox.names() == {"list_projects", "read_project", "search_memory", "read_memory",
+    assert box.toolbox.names() == {"list_projects", "read_project", "search_memory", "read_memory", "remember", "forget",
                                    "list_jobs", "cancel_job",
                                    "where_answers_go", "send_answers_to"}
 
@@ -267,6 +267,39 @@ def test_recall_never_fails_a_question(box, monkeypatch, caplog):
     monkeypatch.setattr(box.toolbox.index, "recall", broken)
     assert box.toolbox.recall("anything") == ("", [])
     assert "recalling notes for a question failed" in caplog.text
+
+
+# Remembering and forgetting
+
+def test_remember_keeps_a_fact_redacted_and_says_it_with_the_names(box, tmp_path):
+    said = use(box, "remember", fact="Robin keeps the  fileserver key in the shed")
+    assert said == "Remembered: Robin keeps the fileserver key in the shed"
+    assert use(box, "remember", fact="Backups are tested monthly", project="homelab").startswith("Remembered in homelab:")
+    kept = (tmp_path / "notes" / "facts.md").read_text()
+    assert "- " in kept and "<PERSON-1> keeps the <HOST-1> key in the shed" in kept and "Robin" not in kept
+    with pytest.raises(ToolError, match="no project called attic"):
+        use(box, "remember", fact="x", project="attic")
+    box.working.gw = None
+    with pytest.raises(ToolError, match="gateway can't run"):
+        use(box, "remember", fact="Anything")
+
+
+def test_forget_waits_for_a_yes_and_forgets_the_fact_it_asked_about(box, tmp_path):
+    with pytest.raises(ToolError, match="no remembered facts"):
+        use(box, "forget")
+    use(box, "remember", fact="The shed key is under the pot")
+    use(box, "remember", fact="Robin's bike is in the shed")
+    assert use(box, "forget") == "Forget that Robin's bike is in the shed?"
+    assert "<PERSON-1>'s bike is in the shed" in (tmp_path / "notes" / "facts.md").read_text()  # not yet forgotten
+    use(box, "remember", fact="The ladder is in the garage")  # remembered before the yes: not the one forgotten
+    assert box.confirmer.answer(True) == "Okay, I've forgotten that."
+    left = (tmp_path / "notes" / "facts.md").read_text()
+    assert "bike" not in left and "shed key" in left and "ladder" in left
+    assert use(box, "forget") == "Forget that The ladder is in the garage?"
+    assert box.confirmer.answer(False) == "Okay, I've left it."
+    assert "ladder" in (tmp_path / "notes" / "facts.md").read_text()
+    with pytest.raises(ToolError, match="no fact facts#nope"):
+        use(box, "forget", id="facts#nope")
 
 
 # Jobs

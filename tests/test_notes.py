@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from dispatcher.notes import NotesError
+from dispatcher.notes import NotesError, facts
 from dispatcher.notes.brief import DECISION_CHARS, RECALLED_CHARS, Brief, brief, recalled_section
 from dispatcher.notes.conversations import Exchange, read_exchanges, write_exchange, write_local_exchange
 from dispatcher.notes.decisions import link_decisions, parse_decision
@@ -461,6 +461,47 @@ def test_a_search_while_the_index_is_rebuilt_uses_it_as_it_was(store, index):
     finally:
         index.building.release()
     assert [i.id for i in index.find("tomatoes")] == ["garden/decisions/0002-tomatoes"]
+
+
+# Facts
+
+def test_facts_are_dated_lines_with_anchors_in_their_project_s_facts_file(store, tmp_path):
+    at = datetime(2026, 12, 15, 9, 5, 30)
+    first = facts.write(store, at, None, "The shed key is  under the pot.")
+    second = facts.write(store, at, None, "The spare fuse is in the drawer.")
+    homelab = facts.write(store, at, "homelab", "<HOST-1> has the backups.")
+    gone = facts.write(store, at, "renamed", "Still kept.")
+    assert (first.id, second.id, homelab.id, gone.id) == (
+        "facts#f202612150905", "facts#f202612150905-2", "homelab/facts#f202612150905", "facts#f202612150905-3")
+    assert (tmp_path / "notes" / "facts.md").read_text() == (
+        "# Facts\n\nThings the household asked to be remembered, newest last.\n\n"
+        "- 2026-12-15 09:05: The shed key is under the pot. ^f202612150905\n"
+        "- 2026-12-15 09:05: The spare fuse is in the drawer. ^f202612150905-2\n"
+        "- 2026-12-15 09:05: Still kept. ^f202612150905-3")
+    assert (tmp_path / "notes" / "homelab" / "facts.md").read_text().startswith("# Homelab facts\n")
+    # Oldest first; in the same minute, as the files are read, the one for no project first
+    assert [f.text for f in facts.every(store)] == ["The shed key is under the pot.", "The spare fuse is in the drawer.",
+                                                    "Still kept.", "<HOST-1> has the backups."]
+    assert store.projects() == ["garden", "homelab"]  # facts.md isn't a project
+    with pytest.raises(NotesError, match="no fact"):
+        facts.write(store, at, None, "  ")
+
+
+def test_a_fact_can_be_taken_out(store, tmp_path):
+    at = datetime(2026, 12, 15, 9, 5)
+    keep = facts.write(store, at, None, "Keep this.")
+    drop = facts.write(store, at, None, "Drop this.")
+    assert facts.remove(store, drop) and not facts.remove(store, drop)
+    assert [f.id for f in facts.every(store)] == [keep.id]
+    assert (tmp_path / "notes" / "facts.md").read_text().endswith("- 2026-12-15 09:05: Keep this. ^f202612150905")
+
+
+def test_facts_are_notes_found_and_recalled(meaning):
+    store = meaning.index.notes
+    fact = facts.write(store, datetime(2026, 12, 15, 9, 5), "garden", "The fish lamp switch is behind the tank.")
+    [found] = meaning.index.find("switch", kinds=["fact"])
+    assert (found.id, found.project, found.at, found.title) == (fact.id, "garden", "2026-12-15T09:05", fact.text)
+    assert fact.id in {n.id for n, _ in meaning.index.recall("the fish and its lights")}
 
 
 # Checking for real names

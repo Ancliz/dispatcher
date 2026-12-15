@@ -24,6 +24,8 @@ What Claude should know about each project. Only redacted text goes here: placeh
     <project>/sessions/YYYY-MM-DD-HHMM-slug.md   a working session with Claude Code, summed up when it closed
     conversations/YYYY-MM-DD.md              the same for questions in no project
     sessions/YYYY-MM-DD-HHMM-slug.md         the same for sessions in no project
+    <project>/facts.md                       facts the household asked to be remembered, one a line
+    facts.md                                 the same for facts in no project
 
 A project is any top-level folder with a state.md or a decisions folder.
 
