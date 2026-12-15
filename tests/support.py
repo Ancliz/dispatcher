@@ -55,6 +55,8 @@ class FakeHA:
                                      status=400)
         if (domain, service) == ("input_select", "select_option"):
             await self.change(data["entity_id"], data["option"])
+        if domain == "input_boolean" and data["entity_id"] in self.states:  # one that doesn't exist is ignored
+            await self.change(data["entity_id"], "on" if service == "turn_on" else "off")
         if "return_response" in request.query:
             heard = {"id": self.answer, "sentence": self.answer or "purple", "slots": {}}
             return web.json_response({"changed_states": [], "service_response": heard})
@@ -138,9 +140,9 @@ def args(tmp_path, url):
         embeddings=False, models=str(tmp_path / "models"), models_offline=True, mcp_token="")
 
 
-def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=()):
-    """Start a dispatcher against a fake Home Assistant, with the plugins named, run `body(dispatcher, fake)`,
-    and stop."""
+def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=(), **options):
+    """Start a dispatcher against a fake Home Assistant, with the plugins named and any other service
+    `options`, run `body(dispatcher, fake)`, and stop."""
     (tmp_path / "private").mkdir()
     (tmp_path / "private" / "terms.yaml").write_text("identifiers: {}\n")
     if targets is not None:
@@ -149,7 +151,7 @@ def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=()):
     async def main():
         selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "Automatic"}
         fake = FakeHA(states={**selects, **(states or {})})
-        d = Dispatcher(argparse.Namespace(**{**vars(args(tmp_path, await fake.start())), "plugins": list(plugins)}))
+        d = Dispatcher(argparse.Namespace(**{**vars(args(tmp_path, await fake.start())), "plugins": list(plugins), **options}))
         await d.start()
         try:
             return await body(d, fake)

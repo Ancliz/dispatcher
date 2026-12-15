@@ -29,6 +29,9 @@ ANSWERS = {
 # Said when the question couldn't be asked at all, so nothing was done
 UNASKED = "Sorry, I couldn't ask for a yes, so I've left it."
 
+# How long conversation mode's switch has to change once it's asked to, in seconds
+SWITCH_WAIT = 3.0
+
 
 class House:
     """Make it inside the event loop. `args` are the service's options, and `projects()` lists the
@@ -100,6 +103,23 @@ class House:
         except HomeAssistantError as err:
             log.warning("couldn't turn conversation mode on: %s", err,
                         extra={"event": "talk_failed", "satellite": None, "reason": str(err)})
+
+    async def switch_talk(self, on: bool) -> None:
+        """Turn conversation mode on or off, and wait until it is. Raises HomeAssistantError if it can't be,
+        or if the switch doesn't change: Home Assistant accepts turning on one that doesn't exist."""
+        if self.home is None or self.talk is None:
+            raise HomeAssistantError("it isn't set up; it needs DISPATCH_URL and Home Assistant")
+        if self.talk.on == on:
+            self.talk.keep()
+            return
+        await self.home.call("input_boolean", "turn_on" if on else "turn_off", {"entity_id": self.talk.entity})
+        deadline = time.monotonic() + SWITCH_WAIT
+        while self.talk.on != on:
+            if time.monotonic() > deadline:
+                log.warning("%s didn't turn %s", self.talk.entity, "on" if on else "off",
+                            extra={"event": "talk_failed", "satellite": None, "reason": "the switch didn't change"})
+                raise HomeAssistantError("its switch in Home Assistant didn't change")
+            await asyncio.sleep(0.05)
 
     def keep_talking(self) -> None:
         if self.talk is not None:

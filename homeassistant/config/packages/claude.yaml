@@ -413,6 +413,40 @@ script:
       - stop: Done
         response_variable: result
 
+  start_conversation:
+    alias: Start a conversation
+    description: >-
+      Keeps listening after every reply, so the user can talk without the wake word. Call it when the user
+      asks to start, stay in or go back to a conversation, or says you stopped listening. Never say
+      you've started one without calling it.
+    icon: mdi:account-voice
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: start_conversation
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
+  end_conversation:
+    alias: End the conversation
+    description: >-
+      Stops listening after every reply. Call it when the user asks to end the conversation.
+    icon: mdi:account-voice-off
+    mode: parallel
+    sequence:
+      - action: script.claude_voice
+        data:
+          body:
+            action: tool
+            tool: end_conversation
+        response_variable: result
+      - stop: Done
+        response_variable: result
+
   # Monitoring, for the local language model: expose these to Assist too. They only read the house's
   # Prometheus and Loki, so none asks for a yes. Set DISPATCH_PROMETHEUS_URL and DISPATCH_LOKI_URL
   whats_down:

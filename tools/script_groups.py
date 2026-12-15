@@ -13,7 +13,8 @@ from dispatcher.homeassistant.client import websocket_url
 
 env = dict(l.split("=", 1) for l in open(".env").read().splitlines() if "=" in l and not l.startswith("#"))
 GROUPS = {
-    ("Assistant", "mdi:robot"): ["ask_claude", "claude_answer", "claude_create_project", "claude_pick_project", "claude_voice"],
+    ("Assistant", "mdi:robot"): ["ask_claude", "claude_answer", "claude_create_project", "claude_pick_project", "claude_voice",
+                                   "start_conversation", "end_conversation"],
     ("Notes and jobs", "mdi:notebook-multiple"): ["list_projects", "read_project", "search_memory", "read_memory", "remember", "forget", "list_jobs",
                                                   "cancel_job", "where_answers_go", "send_answers_to"],
     ("Monitoring", "mdi:monitor-dashboard"): ["whats_down", "recent_restarts", "host_status", "network_status",

@@ -43,7 +43,7 @@ Home Assistant only passes each command on and speaks the answer.
 | "Follow me" | Clears the override |
 | "Switch Claude to the {project} project" | Puts new questions in a notes project; also "Claude, no project" and "Claude, work out the project yourself" (Automatic) |
 | "Create a project called {name}", "make a new {name} project" | Makes the project in the notes repo, with a `state.md` to start it, and puts new questions in it; a name with a real name in it is refused |
-| "Let's talk", "keep listening" | Turns conversation mode on: the satellite keeps listening after every reply (see [Conversation mode](#conversation-mode)) |
+| "Let's talk", "start a conversation", "keep listening" | Turns conversation mode on: the satellite keeps listening after every reply (see [Conversation mode](#conversation-mode)) |
 | "That's all", "stop listening", "we're done" | Turns conversation mode off |
 | "The {project} one", "neither of them" | Answers "which project is that about?" |
 | "Is the LLM reachable?", "is it thinking?", "is Claude busy?" | Says how the services are, without the language model (see [How things are](#how-things-are)) |
@@ -76,6 +76,7 @@ Answer from what a script returns, briefly.
 Everything else goes to Claude, even when you know the answer: call script__ask_claude with exactly what the user said, then say only what it returns. That includes facts, the weather, advice, jokes, stories, plans, anything technical, work on a project, and follow-ups to Claude's answers, including after a short acknowledgement such as "On it". The general knowledge questions mentioned further down go to Claude too.
 For example, "tell me a joke" and "help me plan the network project" go to Claude. "What's the network project up to" is script__read_project, "what did we decide about the shed" and "what did I ask about the backups yesterday" are script__search_memory, and "cancel the Opus one" is script__list_jobs, then script__cancel_job.
 Never say something went to Claude without calling script__ask_claude. Call script__claude_answer only when asked what Claude said, never after script__ask_claude.
+When the user asks to start or stay in a conversation, or says you stopped listening, call script__start_conversation; to end it, script__end_conversation.
 To create a project, call script__claude_create_project with the name given, and say only what it returns.
 Replies are spoken: plain sentences only, with no markdown, lists, emoji, links or code. Say symbols and units as words.
 ```
@@ -166,6 +167,7 @@ use them.
 | `cancel_job` | Cancels a job by its number, after a spoken yes, so "cancel the Opus one" works after `list_jobs` |
 | `where_answers_go` | Where answers go now, and every place they can go |
 | `send_answers_to` | Sends them to one place, or "Follow me" |
+| `start_conversation`, `end_conversation` | Turn [conversation mode](#conversation-mode) on and off, when it's asked for in words its sentences don't match |
 
 Plugins add tools with `ctx.add_tool` (see [Plugins](plugins.md)); each needs its own script.
 
@@ -290,6 +292,11 @@ serves at `/sounds/listening.wav`). Speaking to another satellite moves the list
 talk" turns it on and "that's all" off, or flip the switch in Home Assistant; after
 `DISPATCH_TALK_MINUTES` (3) without anything said, or if a satellite can't be asked to listen, the
 dispatcher turns it off.
+
+The sentences match only a whole command, so "that's not what I asked, start a conversation" goes to the
+local model, which turns it on with `start_conversation` (expose the script to Assist). The tool says it's on
+only once the switch has changed. While it's off, Home Assistant still listens once more by itself after a
+reply that ends in a question, which can look like conversation mode stopping after one reply.
 
 It needs `DISPATCH_URL`, the address satellites reach the dispatcher at. A listen that hears
 nothing ends with the satellite's "pipeline ended" sound, so give the satellite a silent one, or it

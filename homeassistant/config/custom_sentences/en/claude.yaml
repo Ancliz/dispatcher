@@ -62,9 +62,11 @@ intents:
     data:
       - sentences:
           - "let's (talk|chat|have a chat|have a conversation)"
-          - "(start|begin) [a] conversation [mode]"
-          - "conversation mode [on]"
-          - "keep listening"
+          - "[please|can you|i want you to|i asked you to] (start|begin|enter|stay in|go back to) [a|the] conversation [mode]"
+          # A bare "conversation" is what's left when speech-to-text misses the start of it
+          - "conversation [mode] [on]"
+          - "turn on conversation mode"
+          - "keep (listening|the conversation going)"
   ClaudeTalkEnd:
     data:
       - sentences:

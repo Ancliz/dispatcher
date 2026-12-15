@@ -18,8 +18,8 @@ the prompt Home Assistant actually uses.
 
 The cases file is a list of {say, route}, where route is claude (handed to Claude), answer
 (Claude's last answer repeated), create (a new project), one of the dispatcher's tools (list_projects,
-read_project, search_memory, read_memory, remember, forget, list_jobs, cancel_job, where_answers_go, send_answers_to), house (any
-other tool) or local (no tool), or a list of those, and an optional before: [question, reply, ...]
+read_project, search_memory, read_memory, remember, forget, list_jobs, cancel_job, where_answers_go, send_answers_to,
+start_conversation, end_conversation), house (any other tool) or local (no tool), or a list of those, and an optional before: [question, reply, ...]
 for the conversation so far.
 """
 

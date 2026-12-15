@@ -20,6 +20,7 @@ from dispatcher.service.local import LocalLog
 from dispatcher.service.mcp import MemoryServer
 from dispatcher.service.projects import Projects
 from dispatcher.tools.monitoring import Monitoring
+from dispatcher.tools.talking import talking
 from dispatcher.tools.toolbox import Toolbox
 from dispatcher.voice.commands import Voice
 from dispatcher.voice.status import Status
@@ -75,7 +76,7 @@ class Dispatcher:
         self.projects = Projects(self.notes, self.house.selects, self.ready_gateway, self.jobs)
         self.monitoring = Monitoring(args.prometheus_url, args.loki_url)
         self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway,
-                               self.house, self.monitoring.tools())
+                               self.house, [*self.monitoring.tools(), *talking(self.house.switch_talk)])
         self.status = Status(self.jobs, args.primer_url, self.monitoring)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox, self.status)

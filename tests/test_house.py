@@ -5,9 +5,10 @@ made up."""
 
 import asyncio, logging
 
+from dispatcher.house import house
 from dispatcher.jobs.kinds import Kind
 from dispatcher.jobs.store import Jobs
-from support import announcements, answered, boom, override, post, projects, run_dispatcher, until
+from support import announcements, answer, answered, boom, override, post, projects, run_dispatcher, until
 
 
 def test_options_are_set_when_home_assistant_is_ready(tmp_path):
@@ -262,3 +263,41 @@ def test_a_switch_that_cannot_be_read_counts_as_on(tmp_path):
 
     states = {"input_boolean.on": "on", "input_boolean.off": "off", "input_boolean.gone": "unavailable"}
     assert run_dispatcher(tmp_path, body, states=states) == [True, False, True, False, True]
+
+# Conversation mode, turned on and off by the local model
+
+SWITCH = "input_boolean.claude_conversation"
+
+
+def test_the_local_model_starts_and_ends_a_conversation(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        await fake.wake("assist_satellite.study")
+        await until(lambda: d.house.satellites.last())
+        on = await answer(d, action="tool", tool="start_conversation")
+        talking = d.house.talk.on, d.house.talk.satellite
+        again = await answer(d, action="tool", tool="start_conversation")
+        await fake.change("assist_satellite.study", "responding")
+        await fake.change("assist_satellite.study", "idle")  # the reply has finished
+        await until(lambda: any(c[1] == "start_conversation" for c in fake.calls))
+        off = await answer(d, action="tool", tool="end_conversation")
+        return on, talking, again, off, d.house.talk.on, [c[1] for c in fake.calls if c[0] == "input_boolean"]
+
+    on, talking, again, off, after, switched = run_dispatcher(tmp_path, body, states={SWITCH: "off"}, url="http://dispatcher")
+    assert on["speech"].startswith("Conversation mode is on") and again == on
+    assert talking == (True, "assist_satellite.study")
+    assert off["speech"].startswith("Conversation mode is off") and after is False
+    assert switched == ["turn_on", "turn_off"]
+
+
+def test_a_conversation_that_can_t_start_isn_t_said_to_have_started(tmp_path, monkeypatch):
+    monkeypatch.setattr(house, "SWITCH_WAIT", 0.1)
+
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        missing = await answer(d, action="tool", tool="start_conversation")  # no such switch: Home Assistant says nothing
+        d.house.talk = None
+        return missing, await answer(d, action="tool", tool="start_conversation")
+
+    for reply in run_dispatcher(tmp_path, body, url="http://dispatcher"):
+        assert reply["speech"].startswith("That didn't work: conversation mode couldn't be turned on")
