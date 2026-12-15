@@ -1,11 +1,53 @@
 # Changelog
 
-What changed in each version of the dispatcher. The format follows
-[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow
-[Semantic Versioning](https://semver.org/). Each version is tagged in git (`v0.1.3`) on the commit
-that set it, so `git log v0.1.2..v0.1.3` lists what went into 0.1.3.
-
 ## Unreleased
+
+## 0.5.0 - 2026-12-15
+
+The notes become a memory: everything in them is indexed, searched by meaning, linked and recalled, for
+the local model and for Claude Code. Plugins can ask for a spoken yes.
+
+### Added
+
+- The local language model's own answers go in the day's conversation logs beside Claude's, as
+  "Local model", posted by ollama-primer to the new `POST /conversations/local`. House commands and
+  questions handed to Claude aren't logged.
+- The local model's `search_memory` and `read_memory` tools (and scripts) search and read every note:
+  project states, decisions, Claude Code session notes and what either model was asked and answered,
+  by words, project, kind and dates, and one note by its id or a day's exchanges by its date.
+- Notes are found by meaning as well as words: a small embedding model (bge-small-en-v1.5, in the
+  image) runs on the CPU, and the two rankings are merged. `DISPATCH_EMBEDDINGS=0` turns it off. The
+  image is about 280 MB bigger.
+- Recall: before a question is answered, the notes it clearly refers to (by meaning, at least 0.74
+  similar, at most 2, no small talk or the conversation going on now) are given with it: to the local
+  model through ollama-primer and the new `POST /recall`, and in Claude's briefs, whether or not the
+  question is in a project.
+- Notes link to each other: a proposed decision says which exchange it came from, a new decision gets
+  a related block of the notes most like it (written once), and the index keeps every link both ways,
+  so `read_memory` shows a note's links, what links to it and the notes like it. Each exchange's id is
+  returned when it's written.
+- The memory is an MCP server at `/mcp` for Claude Code, by voice and at the keyboard: search and read
+  it with the real names (secrets still taken out), link notes and propose decisions, fully redacted.
+  `DISPATCH_MCP_TOKEN` turns it on.
+- Facts: the local model's `remember` and `forget` tools (and scripts) keep facts in `facts.md`,
+  redacted, where search and recall find them; forgetting waits for a spoken yes. The memory server
+  has `remember` too.
+- Commits are in the memory: plugins can add notes to the index (`index.add_source`), claude_code
+  adds every commit in the household's repos, and a link to a decision by its number alone finds it.
+  A search during a rebuild uses the index as it was rather than waiting.
+- Plugins can ask for a spoken yes (`ctx.confirm`) and read a switch that asks for more care
+  (`ctx.switched_on`), which claude_code uses for approvals.
+- The notes index covers every note, not only decisions, and each note has an id that's also its
+  link target. Each exchange in a conversation log ends in an anchor (`^e0905`) for linking to it.
+
+### Removed
+
+- The local model's `search_decisions` tool and script: `search_memory` with `kind: decision` does it.
+
+### Changed
+
+- The Home Assistant scripts' descriptions and the suggested instructions for the local model are
+  shorter, about 1,000 tokens less of its prompt, with the same routing meant.
 
 ## 0.4.0 - 2026-12-14
 
