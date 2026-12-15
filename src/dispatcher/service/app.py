@@ -80,8 +80,9 @@ class Dispatcher:
         self.status = Status(self.jobs, args.primer_url, self.monitoring)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox, self.status)
-        self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for, self.toolbox.names,
-                              lambda: self.house.local_only, args.conversations)
+        self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for,
+                              self.house.selects.project_choice, self.toolbox.names, lambda: self.house.local_only,
+                              args.conversations)
         self.memory_server = MemoryServer(args.mcp_token, self.toolbox, self.notes, self.index) if args.mcp_token else None
         log.info("the memory's MCP server is %s", "at /mcp" if self.memory_server else "off: DISPATCH_MCP_TOKEN isn't set")
         self.plugins = Plugins()

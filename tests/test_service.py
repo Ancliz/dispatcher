@@ -9,6 +9,7 @@ from datetime import datetime
 from dispatcher.claude.answer import Answer, Memory
 from dispatcher.notes.conversations import write_exchange
 from dispatcher.service.api import Api
+from dispatcher.service.local import CONVERSATION_SECONDS
 from fake_embedder import FakeEmbedder
 from support import answered, projects, request, run_dispatcher, sent, until
 
@@ -175,6 +176,51 @@ def test_the_local_model_s_answers_are_logged_and_house_commands_and_claude_s_ar
     assert "**You:** what is a subnet ^e" in none and "**Local model:** A range of addresses." in none
     assert "Robin" not in homelab + none and "lights" not in homelab + none and "vlan" not in homelab + none
     assert [r.reason for r in caplog.records if getattr(r, "event", None) == "local_turn_skipped"] == ["house", "claude", "claude", "off"]
+
+def local_logs(tmp_path):
+    """What each project's log of today, or "" for no project's, has in it."""
+    notes = tmp_path / "notes"
+    return {"" if f.parent.parent == notes else f.parent.parent.name: f.read_text()
+            for f in notes.glob("**/conversations/*.md")}
+
+
+def test_the_local_model_s_answers_follow_the_project_dropdown_mid_conversation(tmp_path):
+    projects(tmp_path, "homelab")
+
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        d.local.add("hello", "Hi.", [], 1)
+        d.house.selects.changed("input_select.claude_project", "homelab")
+        d.local.add("why are the disks busy", "Logs.", [], 2)
+        d.local.add("and at night", "Logs too.", [], 3)
+        d.house.selects.changed("input_select.claude_project", "No project")
+        d.local.add("thanks", "You're welcome.", [], 4)
+
+    run_dispatcher(tmp_path, body)
+    logs = local_logs(tmp_path)
+    assert "why are the disks busy" in logs["homelab"] and "and at night" in logs["homelab"]
+    assert logs["homelab"].count("## ") == 1 and "hello" not in logs["homelab"] and "thanks" not in logs["homelab"]
+    assert "disks" not in logs[""] and logs[""].count("## ") == 2  # leaving and coming back starts a new heading
+
+
+def test_a_conversation_whose_first_turns_weren_t_logged_doesn_t_join_the_last_one(tmp_path):
+    projects(tmp_path, "homelab", "garden")
+
+    async def body(d, fake):
+        d.local.add("how is the garden", "Green.", [], 1)
+        d.local.last -= CONVERSATION_SECONDS + 1
+        # Home Assistant answered turn 1 with a sentence of its own, so it never got here
+        d.local.add("what did it say", "It said no.", ["script__claude_answer"], 2)
+        d.local.add("is the homelab up", "Yes.", [], 3)
+        d.local.add("sure", "Quite.", [], 4)
+        d.local.add("lights off", "Done.", ["HassTurnOff"], 1)  # a new one that starts with a house command
+        d.local.add("what's a vlan", "A network.", [], 2)
+
+    run_dispatcher(tmp_path, body)
+    logs = local_logs(tmp_path)
+    assert logs["garden"].count("**You") == 1
+    assert "is the homelab up" in logs["homelab"] and logs["homelab"].endswith("Quite.") and logs["homelab"].count("## ") == 1
+    assert "what's a vlan" in logs[""]
 
 # Recall
 

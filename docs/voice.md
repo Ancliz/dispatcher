@@ -191,8 +191,11 @@ Assistant's conversation it is, from 1. The dispatcher keeps only answers:
 Each new question also gets the notes it clearly refers to, added by ollama-primer from
 `POST /recall` before the model reads it (see [Recall](notes.md#recall)).
 
-The first turn's project is worked out as a question for Claude's is, without asking when it's
-ambiguous, and the conversation's later turns go in the same project. The answer is
+The project is worked out from the conversation's first logged turn, as a question for Claude's is but
+without asking when it's ambiguous, and the later turns go in the same project. Changing the project
+dropdown, by voice or by hand, moves the rest of the conversation: turns already logged stay where they
+are. A turn more than seven minutes after the last starts a new conversation, whatever its number, since
+Home Assistant counts the turns it answers itself, which don't come here. The answer is
 `{"outcome": ...}`: `logged`, `house`, `claude`, `off` (`DISPATCH_CONVERSATIONS=0`) or `failed`.
 
 What a tool returns is text for the model to answer from, not to read out, so it comes as the
