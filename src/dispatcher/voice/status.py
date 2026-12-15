@@ -29,6 +29,7 @@ READ_OUT = 3
 LLM = {"llm": "reachable", "llm_doing": "doing", "llm_last": "last", "llm_running": "running", "llm_speed": "speed",
        "llm_model": "model", "llm_failure": "failure"}
 NO_PRIMER = "I haven't been told where the language model is."
+PRIMER_OLD = "I can't tell: the primer in front of the language model is too old to say. It needs updating."
 PRIMER_DOWN = "I can't tell: the primer in front of the language model isn't answering."
 NO_PROMETHEUS = "I haven't been told where Prometheus is, so I can't check."
 
@@ -115,10 +116,15 @@ class Status:
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=PRIMER_SECONDS))
         try:
             async with self.session.get(f"{self.primer}/status") as response:
-                body: Any = await response.json(content_type=None)
+                body: Any = await response.json(content_type=None) if response.status != 404 else {}
             known = cast(dict[str, Any], body)
-            return str(known["say"][what]), known.get("server") == "up"
-        except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError) as err:
+            said = known.get("say", {}).get(what)
+            if said is None:  # from before /status, or before this question
+                log.warning("the primer is too old to say how the model is (%s)", what,
+                            extra={"event": "primer_outdated", "version": known.get("version"), "about": what})
+                return PRIMER_OLD, False
+            return str(said), known.get("server") == "up"
+        except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError) as err:
             log.warning("couldn't ask the primer how the model is: %s", type(err).__name__,
                         extra={"event": "primer_unreachable", "reason": type(err).__name__})
             return PRIMER_DOWN, False

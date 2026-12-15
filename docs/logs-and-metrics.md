@@ -43,6 +43,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `switch_unknown` | warning | `entity`, `reason`: a switch that asks for more care couldn't be read, so it counts as on |
 | `confirm_failed` | error | `satellite`, `reason`: the question couldn't be asked, so nothing was done |
 | `status_asked` | info | `about` (`llm`, `thinking`, `claude` and so on), `seconds`: how the services are was asked by voice |
+| `primer_outdated` | warning | `version` (null before it said), `about`: ollama-primer is too old to answer that |
 | `primer_unreachable` | warning | `reason`: ollama-primer couldn't be asked how the language model is |
 | `tool_error` | error | `tool`; the traceback: a tool raised something other than a `ToolError` |
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |

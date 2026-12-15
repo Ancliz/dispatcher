@@ -9,7 +9,7 @@ from aiohttp import web
 from dispatcher.tools import ToolError
 from dispatcher.tools.monitoring import Monitoring
 from dispatcher.voice import status
-from dispatcher.voice.status import LLM, NO_PRIMER, NO_PROMETHEUS, PRIMER_DOWN, at, length
+from dispatcher.voice.status import LLM, NO_PRIMER, NO_PROMETHEUS, PRIMER_DOWN, PRIMER_OLD, at, length
 from support import answer, run_dispatcher, say
 from test_monitoring import FakeStack, series
 
@@ -50,8 +50,8 @@ def test_the_model_is_what_the_primer_says(tmp_path, caplog):
     assert [getattr(r, "about") for r in asked] == list(LLM)
 
 
-@pytest.mark.parametrize("primer, said", [(None, NO_PRIMER), ("down", PRIMER_DOWN), (404, PRIMER_DOWN), ({"say": {}}, PRIMER_DOWN),
-                                          ({}, PRIMER_DOWN)])
+@pytest.mark.parametrize("primer, said", [(None, NO_PRIMER), ("down", PRIMER_DOWN), (500, PRIMER_DOWN), (404, PRIMER_OLD), ({"say": {}}, PRIMER_OLD),
+                                          ({}, PRIMER_OLD)])
 def test_without_the_primer_it_says_so(tmp_path, primer, said):
     assert ask(tmp_path, "llm", primer=primer) == [said]
 

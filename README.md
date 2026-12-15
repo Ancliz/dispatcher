@@ -22,6 +22,15 @@ curl http://localhost:11437/metrics
 
 Then set up Home Assistant's side, to ask by voice: see [Asking by voice](docs/voice.md).
 
+## Works with
+
+All optional: the dispatcher runs without them.
+
+| | Version | Without it |
+| --- | --- | --- |
+| [ollama-primer](../ollama-primer) | Later than 0.1.0, for `/status` | "Is the LLM reachable?" and the like can't be answered, and the local model's answers aren't logged or given recalled notes |
+| [claude-runner](../claude-runner) | 0.1.3 or later with dispatcher 0.5. Its plugin says which dispatchers it works with, and is left out if this one is too old | No Claude Code by voice |
+
 ## Guides
 
 | Guide | What's in it |
