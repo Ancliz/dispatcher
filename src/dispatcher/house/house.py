@@ -51,7 +51,7 @@ class House:
         self.talk = None
         if self.home and args.url and args.talk_entity:
             self.talk = Talk(self.home, args.talk_entity, args.url.rstrip("/") + CLIP_PATH, args.talk_minutes,
-                             self.satellites.last, self.satellites.states.get)
+                             self.satellites.last, self.satellites.states.get, args.listen_seconds)
         self.watcher: asyncio.Task[None] | None = None
         self.lister: asyncio.Task[None] | None = None
 

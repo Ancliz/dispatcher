@@ -310,6 +310,21 @@ Between one listen and the next the microphone is closed for about a second (mea
 the call to the satellite streaming again, plus the moment it takes to notice the satellite has gone
 quiet), so the first word or two said in that time can be lost. The wake word still works then.
 
+### Listening past 15 seconds
+
+Home Assistant stops listening 15 seconds after the microphone opens, even mid-sentence, and has no setting
+for it. [listen_longer](../homeassistant/config/custom_components/listen_longer/__init__.py) is a small custom
+integration that makes it 60:
+
+1. Copy `custom_components/listen_longer/` to `custom_components/` in Home Assistant's config folder, then
+   `packages/listen_longer.yaml` to `packages/`, and restart Home Assistant.
+2. Set `DISPATCH_LISTEN_SECONDS=60` in the dispatcher's `.env` and recreate its container, so conversation
+   mode doesn't cut in on a long listen.
+
+It changes a default inside Home Assistant, so an update can undo it: it then logs an error and the limit is
+15 seconds again. A command still ends at the usual silence, but in a noisy room, where silence isn't heard,
+the satellite listens for the whole 60. An answer from Claude still waits at most 15 seconds for you to finish.
+
 ## Follow-ups
 
 "Claude, tell me more" or "follow up with Claude, what about Cat5e" continues the conversation of the

@@ -28,9 +28,8 @@ SETTLE = 1.0
 
 # An idle sooner than this after a listen opened isn't the listen ending: Home Assistant reports the
 # clip's request finished just after the listen it led to has started. The listen is left alone then,
-# for up to OPEN_LISTEN, as Home Assistant may not report it ending.
+# for as long as a listen can last (`listen_seconds`), as Home Assistant may not report it ending.
 STALE = 1.0
-OPEN_LISTEN = 15.0
 
 # How long a satellite has to start a listen it was asked for. Home Assistant shows it idle between
 # the clip and the listen (linux-voice-assistant waits half a second before it opens the microphone),
@@ -64,16 +63,18 @@ def clip() -> bytes:
 
 class Talk:
     def __init__(self, home: Caller, entity: str, clip_url: str, quiet_minutes: float,
-                 last_satellite: Callable[[], str | None], satellite_state: Callable[[str], str | None]):
+                 last_satellite: Callable[[], str | None], satellite_state: Callable[[str], str | None],
+                 listen_seconds: float = 15):
         """`entity` is the input_boolean that turns it on; `clip_url` where satellites fetch the clip.
         `last_satellite()` gives the satellite last spoken to, and `satellite_state(entity)` a
-        satellite's latest state."""
+        satellite's latest state. `listen_seconds` is the longest Home Assistant listens for."""
         self.home = home
         self.entity = entity
         self.clip_url = clip_url
         self.quiet_seconds = quiet_minutes * 60
         self.last_satellite = last_satellite
         self.satellite_state = satellite_state
+        self.listen_seconds = listen_seconds
         self.on = False
         self.satellite: str | None = None
         self.last_speech = 0.0
@@ -104,7 +105,7 @@ class Talk:
             if state == "idle":
                 self.cancel()
                 stale = time.monotonic() - self.opened < STALE
-                self.pending = asyncio.create_task(self.listen_again(OPEN_LISTEN if stale else SETTLE), name="talk")
+                self.pending = asyncio.create_task(self.listen_again(self.listen_seconds if stale else SETTLE), name="talk")
             elif state in ("listening", "processing"):
                 # The listen asked for has started. Not "responding": that's the clip playing before it
                 self.asked = None

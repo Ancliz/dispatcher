@@ -55,6 +55,8 @@ def parser(d: Defaults) -> argparse.ArgumentParser:
                    help="the input_boolean that, while on, stops questions going to Claude so the local model answers them; empty for none")
     p.add_argument("--talk-minutes", type=float, default=float(env("DISPATCH_TALK_MINUTES", "3")),
                    help="minutes without anything said before conversation mode turns itself off")
+    p.add_argument("--listen-seconds", type=float, default=float(env("DISPATCH_LISTEN_SECONDS", "15")),
+                   help="the longest Home Assistant listens for, so conversation mode doesn't cut in on a listen still open")
     p.add_argument("--no-conversations", dest="conversations", action="store_false",
                    default=env("DISPATCH_CONVERSATIONS", "1").lower() not in ("0", "false", "no", "off"),
                    help="don't keep a daily log of what was asked and answered in the notes repo")

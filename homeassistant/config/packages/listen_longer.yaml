@@ -1,0 +1,5 @@
+# Lets a voice command run past Home Assistant's 15 seconds (see docs/voice.md). Copy
+# custom_components/listen_longer first: without it, Home Assistant reports this as an unknown integration.
+# Set DISPATCH_LISTEN_SECONDS to the same number in the dispatcher's .env
+listen_longer:
+  seconds: 60

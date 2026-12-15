@@ -1,0 +1,12 @@
+{
+  "domain": "listen_longer",
+  "name": "Listen longer",
+  "codeowners": [],
+  "dependencies": [
+    "assist_pipeline"
+  ],
+  "documentation": "https://github.com/home-assistant/core/blob/dev/homeassistant/components/assist_pipeline/vad.py",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "1.0.0"
+}

@@ -194,16 +194,15 @@ def test_a_switch_left_on_by_the_last_run_is_turned_off_and_one_turned_off_unsee
     assert asyncio.run(main()) == ([("input_boolean", "turn_off", {"entity_id": SWITCH})], True, False, [])
 
 
-def test_an_idle_just_after_the_listen_opened_leaves_it_alone(monkeypatch):
-    monkeypatch.setattr(talk, "OPEN_LISTEN", 0.2)
-
+def test_an_idle_just_after_the_listen_opened_leaves_it_alone():
     async def main():
         t, home, states = made()
+        t.listen_seconds = 0.2
         t.changed(SWITCH, "on")
         t.changed("assist_satellite.study", "listening")
         t.changed("assist_satellite.study", "idle")  # Home Assistant finishing the clip, not the listen ending
         await asyncio.sleep(0.1)
         early = list(home.calls)
-        await settle(t)  # it never reported the listen ending: asked again after OPEN_LISTEN
+        await settle(t)  # it never reported the listen ending: asked again once a listen can't still be open
         return early, [c[1] for c in home.calls]
     assert asyncio.run(main()) == ([], ["start_conversation"])

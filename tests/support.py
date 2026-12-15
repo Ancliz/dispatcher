@@ -135,7 +135,7 @@ def args(tmp_path, url):
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
-        conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3,
+        conversations=True, url="", talk_entity="input_boolean.claude_conversation", talk_minutes=3, listen_seconds=15,
         local_entity="input_boolean.claude_local_only", plugins=[], prometheus_url="", loki_url="", primer_url="",
         embeddings=False, models=str(tmp_path / "models"), models_offline=True, mcp_token="")
 
