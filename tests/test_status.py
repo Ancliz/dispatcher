@@ -1,13 +1,17 @@
 """How the services are, by voice, against a fake ollama-primer. Every name here is made up."""
 
-import logging
+import asyncio, logging, time
 from datetime import datetime, timedelta
 
 import pytest
 from aiohttp import web
 
-from dispatcher.voice.status import LLM, NO_PRIMER, PRIMER_DOWN, at, length
+from dispatcher.tools import ToolError
+from dispatcher.tools.monitoring import Monitoring
+from dispatcher.voice import status
+from dispatcher.voice.status import LLM, NO_PRIMER, NO_PROMETHEUS, PRIMER_DOWN, at, length
 from support import answer, run_dispatcher, say
+from test_monitoring import FakeStack, series
 
 
 def ask(tmp_path, *abouts, primer=None, jobs=(), target=""):
@@ -98,3 +102,86 @@ def test_times_in_words():
     assert at(now.timestamp()) == "just now"
     earlier = now - timedelta(days=2)
     assert at(earlier.timestamp()) == f"at {earlier.hour}:{earlier:%M} on {earlier:%A}, 2 days ago"
+
+
+def check(monkeypatch, tmp_path, prom, about, target="", primer=None):
+    """What's said with Prometheus answering from `prom`, as FakeStack does."""
+    stack = FakeStack()
+    stack.prom = prom
+
+    async def query(self, promql):
+        stack.asked.append(promql)
+        found = next((v for k, v in stack.prom.items() if k in promql), [])
+        if isinstance(found, Exception):
+            raise found
+        return [{"metric": s["metric"], "v": float(s["value"][1])} for s in found]
+    monkeypatch.setattr(Monitoring, "query", query)
+
+    async def body(d, fake):
+        d.monitoring.prometheus = "http://prometheus.invalid"
+        if primer is not None:
+            async def says(what):
+                return primer
+            d.status.ask_primer = says
+        return await say(d, action="status", about=about, target=target)
+    return run_dispatcher(tmp_path, body)
+
+
+DOWN = {"up == 0": [series(0, job=f"job{n}", host="attic") for n in range(5)]}
+
+
+def test_the_services(tmp_path, monkeypatch):
+    assert check(monkeypatch, tmp_path, DOWN, "services") == (
+        "5 problems: job0 on attic isn't answering; job1 on attic isn't answering; job2 on attic isn't answering, and 2 more.")
+
+
+@pytest.mark.parametrize("prom, said", [({}, "Everything's up."), ({"up == 0": [series(0, job="whisper", host="attic")]},
+                                         "1 problem: whisper on attic isn't answering."),
+                                        ({"up == 0": ToolError("Prometheus can't be reached (ClientConnectorError)")},
+                                         "I can't check: Prometheus can't be reached.")])
+def test_one_problem_none_or_no_prometheus(tmp_path, monkeypatch, prom, said):
+    assert check(monkeypatch, tmp_path, prom, "services") == said
+
+
+def test_prometheus_not_set_up_or_too_slow(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir()
+    assert ask(tmp_path / "a", "services", "machine") == [NO_PROMETHEUS] * 2
+    monkeypatch.setattr(status, "SERVICES_SECONDS", 0.05)
+
+    async def slow(self):
+        await asyncio.sleep(5)
+    monkeypatch.setattr(Monitoring, "problems", slow)
+    (tmp_path / "b").mkdir()
+    assert check(monkeypatch, tmp_path / "b", {}, "services") == "I can't check: Prometheus is taking too long."
+
+
+HOSTS = {"last_over_time(up[": [series(1, host="render-box"), series(1, host="garage")],
+         'up{host="render-box"}': [series(1, host="render-box")], 'up{job="nas"}': [series(1, job="nas")],
+         "node_boot_time_seconds": [series(time.time() - 3 * 86400)]}
+
+
+@pytest.mark.parametrize("about, target, said", [
+    ("machine", "Render Box", "render-box is up, and has been for 3 days."),
+    ("machine", "the render", "render-box is up, and has been for 3 days."),  # "is the render box up?"
+    ("machine", "garage", "garage isn't reporting, so it's down or cut off."),
+    ("machine", "NAS", "nas is up."), ("machine", "shed", "I don't know a machine called shed."),
+    ("machine_restart", "shed", "I don't know a machine called shed."),
+    ("machine_restart", "nas", "I can't tell when nas last started.")
+])
+def test_a_machine(tmp_path, monkeypatch, about, target, said):
+    assert check(monkeypatch, tmp_path, HOSTS, about, target) == said
+
+
+def test_when_a_machine_restarted(tmp_path, monkeypatch):
+    said = check(monkeypatch, tmp_path, HOSTS, "machine_restart", "garage")
+    assert said.startswith("garage last started at ") and said.endswith(", 3 days ago. It isn't reporting now.")
+
+
+@pytest.mark.parametrize("prom, primer, said", [
+    ({}, ("The model is up.", True), "Everything's up. The model is up. Claude is idle."),
+    ({}, ("It isn't reachable.", False), "It isn't reachable. Everything's up. Claude is idle."),
+    ({"up == 0": [series(0, job="whisper", host="attic")]}, ("The model is up.", True),
+     "1 problem: whisper on attic isn't answering. The model is up. Claude is idle.")
+])
+def test_a_report_starts_with_what_is_wrong(tmp_path, monkeypatch, prom, primer, said):
+    assert check(monkeypatch, tmp_path, prom, "report", primer=primer) == said

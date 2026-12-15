@@ -15,6 +15,7 @@ from typing import Any
 
 import aiohttp
 
+from dispatcher.privacy import same
 from dispatcher.tools import Tool, ToolError
 
 # Each query has this long; a tool has 9 seconds in all (tools.TOOL_SECONDS)
@@ -24,6 +25,8 @@ LOG_LINES = 25
 LINE_CHARS = 200
 # The furthest back a log tool looks, in hours
 MAX_HOURS = 72
+# How far back a machine that has stopped reporting is still known
+KNOWN_FOR = "7d"
 # A filesystem this full is a problem
 FULL = 0.9
 # Filesystems that aren't disks of the host: memory, containers, snaps, other machines' shares
@@ -153,7 +156,7 @@ class Monitoring:
         return sorted(found, key=lambda f: -f[0])[:limit]
 
     def tools(self) -> list[Tool]:
-        host = {"type": "string", "description": "The machine's name, such as iris, or nas for the NAS"}
+        host = {"type": "string", "description": "The machine's name"}
         span = {"type": "integer", "description": f"How many hours back to look, 1 to {MAX_HOURS}"}
         found: list[Tool] = []
         if self.prometheus:
@@ -186,7 +189,8 @@ class Monitoring:
 
     # Prometheus
 
-    async def whats_down(self, given: dict[str, Any]) -> str:
+    async def problems(self) -> list[str]:
+        """Everything that's down or wrong, one line each."""
         down, silent, stopped, full, nas = await asyncio.gather(
             self.query("up == 0"),
             self.query("group by (host, job) (last_over_time(up[1d])) unless group by (host, job) (up)"),
@@ -202,8 +206,10 @@ class Monitoring:
         lines += [f"the {s['metric']['container']} container on {s['metric'].get('host')} stopped in the last day"
                   for s in stopped]
         lines += [f"{s['metric'].get('mountpoint')} on {s['metric'].get('host')} is {s['v']:.0%} full" for s in full]
-        lines += nas
-        if lines:
+        return lines + nas
+
+    async def whats_down(self, given: dict[str, Any]) -> str:
+        if lines := await self.problems():
             return "Problems:\n" + "\n".join(f"- {line}" for line in lines)
         up = await self.query("count(up == 1)")
         containers = await self.query('count(group by (host, container) (container_start_time_seconds{container!=""}))')
@@ -234,6 +240,24 @@ class Monitoring:
         if not events:
             return f"Nothing restarted in the last {span} hours."
         return "\n".join(f"{what} {when(at, now)}" for at, what in sorted(events, reverse=True))
+
+    async def machine(self, said: str) -> tuple[str, bool, float | None] | None:
+        """The machine someone means, by its name with or without its separators, or a last word that was taken for
+        what it is ("the render box"): that name, whether it's
+        reporting, and when it booted if that's known. One that has stopped reporting is gone from what Prometheus
+        has now, so names are looked for over the last week. None if there's no such machine."""
+        known = {s["metric"]["host"] for s in await self.query(f"group by (host) (last_over_time(up[{KNOWN_FOR}]))")
+                 if s["metric"].get("host")}
+        called = same(said.lower().removeprefix("the "))
+        name = next((h for end in ("", "box", "server", "node") for h in sorted(known) if same(h) == called + end), None)
+        if name is None:
+            if called != "nas":
+                return None
+            found = await self.query('up{job="nas"}')
+            return "nas", any(s["v"] == 1 for s in found), None
+        up, boot = await asyncio.gather(self.query(f'up{{host="{name}"}} == 1'),
+                                        self.query(f'max by (host) (last_over_time(node_boot_time_seconds{{host="{name}"}}[{KNOWN_FOR}]))'))
+        return name, bool(up), boot[0]["v"] if boot else None
 
     async def hosts(self) -> list[str]:
         found = {s["metric"]["host"] for s in await self.query("group by (host) (up)") if s["metric"].get("host")}

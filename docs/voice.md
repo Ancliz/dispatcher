@@ -260,11 +260,16 @@ with what it's `about`:
 | "Is Claude thinking?", "what's Claude working on?" | `claude` | What kind of job and for how long, and what's waiting. Claude Code's jobs count |
 | "When did Claude start its last job?" | `claude_last` | What kind, when, and how long it took |
 | "How long has Claude been working?", "how long did Claude take?" | `claude_running` | How long so far, or how long the last one took |
+| "Is everything up?", "is anything down?" | `services` | What `whats_down` finds, at most three read out |
+| "Is the attic server up?" | `machine` | Whether it's reporting, and how long it's been up. "Server", "box" or "node" has to be said, so "is the garage door up?" and "is the washing machine running?" aren't caught |
+| "When did the attic server last restart?" | `machine_restart` | When it last booted |
+| "Status report" | `report` | The language model, Claude and the services, whatever's wrong first |
 | "Is anything waiting for me?" | `waiting` | How many questions are held for "send it anyway" |
 
 The answers about the language model come from ollama-primer, which every one of its requests from Home Assistant
 goes through: set `DISPATCH_PRIMER_URL` to its address. Put another way than these sentences, a question still
-reaches the primer, which answers the ones it knows itself. They work while local only is on.
+reaches the primer, which answers the ones it knows itself. Those about the house's services and machines need
+`DISPATCH_PROMETHEUS_URL`, and a machine that stopped reporting is still known for a week. All of them work while local only is on.
 
 ## Local only
 

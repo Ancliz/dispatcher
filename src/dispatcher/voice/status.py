@@ -1,11 +1,11 @@
 """Quick answers about the services themselves, said without the local model: whether it's up and what it's
-doing, and what Claude is. Home Assistant matches the question and the answer is put together here, so
+doing, what Claude is, and whether anything in the house is down. Home Assistant matches the question and the answer is put together here, so
 they work while the model is busy or down.
 
 ollama-primer, in front of the model, knows what it's doing and words that itself (its GET /status, "say").
-Claude's side comes from the jobs, which include Claude Code's."""
+Claude's side comes from the jobs, which include Claude Code's, and the house's from Prometheus."""
 
-import logging, time
+import asyncio, logging, time
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, cast
@@ -14,16 +14,23 @@ import aiohttp
 
 from dispatcher.jobs import Job
 from dispatcher.jobs.store import Jobs
+from dispatcher.tools import ToolError
+from dispatcher.tools.monitoring import Monitoring
 
 log = logging.getLogger("dispatcher")
 
 # The primer gives llama-server 2 seconds, so this covers that; Home Assistant gives the whole command 10
 PRIMER_SECONDS = 4
+# The services are several queries, so they're given this long in all
+SERVICES_SECONDS = 8
+# Problems read out, of however many there are
+READ_OUT = 3
 # What each question about the model is called in the primer's answer
 LLM = {"llm": "reachable", "llm_doing": "doing", "llm_last": "last", "llm_running": "running", "llm_speed": "speed",
        "llm_model": "model", "llm_failure": "failure"}
 NO_PRIMER = "I haven't been told where the language model is."
 PRIMER_DOWN = "I can't tell: the primer in front of the language model isn't answering."
+NO_PROMETHEUS = "I haven't been told where Prometheus is, so I can't check."
 
 # Jobs that don't ask Claude anything
 NOT_CLAUDE = ("echo", "redact")
@@ -62,14 +69,17 @@ def name(job: Job) -> str:
 class Status:
     """`primer` is ollama-primer's address, or "" for none."""
 
-    def __init__(self, jobs: Jobs, primer: str):
+    def __init__(self, jobs: Jobs, primer: str, monitoring: Monitoring):
         self.jobs = jobs
         self.primer = primer.rstrip("/")
+        self.monitoring = monitoring
         self.session: aiohttp.ClientSession | None = None
         self.questions: dict[str, Callable[[str], Awaitable[str]]] = {
             **{about: self.llm(about) for about in LLM}, "thinking": self.thinking,
             "claude": self.plain(self.claude), "claude_last": self.plain(self.claude_last),
-            "claude_running": self.plain(self.claude_running), "waiting": self.plain(self.waiting)}
+            "claude_running": self.plain(self.claude_running), "waiting": self.plain(self.waiting),
+            "services": self.services, "machine": self.machine, "machine_restart": self.machine_restart,
+            "report": self.report}
 
     async def close(self) -> None:
         if self.session is not None:
@@ -95,19 +105,23 @@ class Status:
     # The local model
 
     async def primer_says(self, what: str) -> str:
+        return (await self.ask_primer(what))[0]
+
+    async def ask_primer(self, what: str) -> tuple[str, bool]:
+        """The primer's sentence, and whether the model is up."""
         if not self.primer:
-            return NO_PRIMER
+            return NO_PRIMER, False
         if self.session is None:
             self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=PRIMER_SECONDS))
         try:
             async with self.session.get(f"{self.primer}/status") as response:
                 body: Any = await response.json(content_type=None)
-            said = cast(dict[str, Any], body)["say"][what]
+            known = cast(dict[str, Any], body)
+            return str(known["say"][what]), known.get("server") == "up"
         except (aiohttp.ClientError, TimeoutError, ValueError, KeyError, TypeError) as err:
             log.warning("couldn't ask the primer how the model is: %s", type(err).__name__,
                         extra={"event": "primer_unreachable", "reason": type(err).__name__})
-            return PRIMER_DOWN
-        return str(said)
+            return PRIMER_DOWN, False
 
     def llm(self, about: str) -> Callable[[str], Awaitable[str]]:
         async def answer(target: str) -> str:
@@ -165,3 +179,54 @@ class Status:
         if not held:
             return "Nothing's waiting for you."
         return (f"{'One question is' if held == 1 else f'{held} questions are'} waiting for you to say send it anyway.")
+
+    # The house
+
+    async def checked(self, check: Callable[[], Awaitable[str]]) -> str:
+        """What a check of Prometheus says, or why it couldn't be done."""
+        if not self.monitoring.prometheus:
+            return NO_PROMETHEUS
+        try:
+            async with asyncio.timeout(SERVICES_SECONDS):
+                return await check()
+        except ToolError as err:
+            return f"I can't check: {str(err).partition(' (')[0]}."  # without the error's name
+        except TimeoutError:
+            return "I can't check: Prometheus is taking too long."
+
+    async def services(self, target: str) -> str:
+        async def check() -> str:
+            found = await self.monitoring.problems()
+            if not found:
+                return "Everything's up."
+            more = len(found) - READ_OUT
+            rest = f", and {more} more" if more > 0 else ""
+            return f"{len(found)} problem{'' if len(found) == 1 else 's'}: {'; '.join(found[:READ_OUT])}{rest}."
+        return await self.checked(check)
+
+    async def machine(self, target: str) -> str:
+        async def check() -> str:
+            found = await self.monitoring.machine(target)
+            if found is None:
+                return f"I don't know a machine called {target}."
+            name, up, boot = found
+            if not up:
+                return f"{name} isn't reporting, so it's down or cut off."
+            return f"{name} is up" + (f", and has been for {length(time.time() - boot)}." if boot else ".")
+        return await self.checked(check)
+
+    async def machine_restart(self, target: str) -> str:
+        async def check() -> str:
+            found = await self.monitoring.machine(target)
+            if found is None:
+                return f"I don't know a machine called {target}."
+            name, up, boot = found
+            gone = "" if up else " It isn't reporting now."
+            return (f"{name} last started {at(boot)}." if boot else f"I can't tell when {name} last started.") + gone
+        return await self.checked(check)
+
+    async def report(self, target: str) -> str:
+        """The model, Claude and the house's services, whatever's wrong first."""
+        (model, up), services = await asyncio.gather(self.ask_primer("reachable"), self.services(""))
+        said = [(services == "Everything's up.", services), (up, model), (True, self.claude())]
+        return " ".join(text for _, text in sorted(said, key=lambda s: s[0]))

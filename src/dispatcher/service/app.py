@@ -76,7 +76,7 @@ class Dispatcher:
         self.monitoring = Monitoring(args.prometheus_url, args.loki_url)
         self.toolbox = Toolbox(self.jobs, self.notes, self.index, self.house.selects, routes, self.ready_gateway,
                                self.house, self.monitoring.tools())
-        self.status = Status(self.jobs, args.primer_url)
+        self.status = Status(self.jobs, args.primer_url, self.monitoring)
         self.voice = Voice(self.house, self.jobs, self.notes.projects, self.projects.project_for, self.projects.create,
                            self.toolbox, self.status)
         self.local = LocalLog(self.notes, self.ready_gateway, self.projects.project_for, self.toolbox.names,

@@ -174,12 +174,43 @@ intents:
           - "(does|has) <claude> (need|have|got) anything (from|for) me"
         slots:
           about: waiting
+      - sentences:
+          - "is everything (up|ok|okay|running|working) [right now]"
+          - "is anything (down|broken|wrong)"
+          - "are (all [of] the|all|the) (services|servers|machines) (up|ok|okay|running|working)"
+        slots:
+          about: services
+      # "Server", "box" or "node" is fixed in each, so "is the garage door up" isn't caught. Not "machine", which
+      # would take "is the washing machine running"
+      - sentences:
+          - "is [the] {machine} (server|box|node) (up|down|online|offline|running|reachable|alive)"
+          - "(check|ping) [on] [the] {machine} (server|box|node)"
+        slots:
+          about: machine
+      - sentences:
+          - "is the nas (up|down|online|offline|running|reachable|alive)"
+        slots:
+          about: machine
+          machine: nas
+      - sentences:
+          - "when did [the] {machine} (server|box|node) last (restart|reboot|start|boot|go down)"
+          - "how long has [the] {machine} (server|box|node) been (up|running|online)"
+        slots:
+          about: machine_restart
+      - sentences:
+          - "status report"
+          - "(give me|what's) (a|the) status report"
+          - "how are (the|your) systems"
+        slots:
+          about: report
 lists:
   request:
     wildcard: true
   project:
     wildcard: true
   target:
+    wildcard: true
+  machine:
     wildcard: true
 expansion_rules:
   # How speech-to-text tends to hear the name
