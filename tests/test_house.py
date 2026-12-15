@@ -230,3 +230,35 @@ def test_a_missing_dropdown_is_reported_not_filled(tmp_path, caplog):
         return [c[2]["entity_id"] for c in fake.calls]
 
     assert run_dispatcher(tmp_path, body) == ["input_select.claude_updates_to"]
+
+# Asking for a yes, and the switches that ask for more care
+
+def test_a_yes_no_or_nothing_comes_back_to_what_asked(tmp_path):
+    async def body(d, fake):
+        heard = []
+
+        async def then(answer):
+            heard.append(answer)
+            return "Okay."
+        await until(lambda: d.house.connected)
+        alone = d.house.confirm("Restart it?", then)
+        await fake.wake("assist_satellite.den")
+        await until(lambda: d.jobs.recall("last_satellite") == "assist_satellite.den")
+        await fake.change("assist_satellite.den", "idle")
+        for n, (answer, fails) in enumerate([("yes", None), ("no", None), (None, None), ("yes", 500)]):
+            fake.answer, fake.fail = answer, fails
+            assert d.house.confirm("Restart it?", then)
+            await until(lambda: len(heard) == n + 1)
+        return alone, heard
+
+    assert run_dispatcher(tmp_path, body) == (False, [True, False, None, None])  # one that couldn't be asked is no yes
+
+
+def test_a_switch_that_cannot_be_read_counts_as_on(tmp_path):
+    async def body(d, fake):
+        found = [await d.house.switched_on(f"input_boolean.{name}") for name in ("on", "off", "gone", "missing")]
+        await fake.stop()
+        return [*found, await d.house.switched_on("input_boolean.off")]
+
+    states = {"input_boolean.on": "on", "input_boolean.off": "off", "input_boolean.gone": "unavailable"}
+    assert run_dispatcher(tmp_path, body, states=states) == [True, False, True, False, True]

@@ -95,7 +95,8 @@ class Dispatcher:
                        self.index, self.house.speaker, self.house.answers, self.projects, self.ready_gateway,
                        frozenset(self.jobs.kinds), frozenset(self.voice.actions), self.toolbox.names(),
                        local_only=lambda: self.house.local_only, start_talking=self.house.start_talking,
-                       keep_talking=self.house.keep_talking)
+                       keep_talking=self.house.keep_talking, confirm=self.house.confirm,
+                       switched_on=self.house.switched_on)
 
     def ready_gateway(self) -> PrivacyGateway:
         """The gateway with its term list up to date. Raises PrivacyGatewayError when it can't run, so nothing

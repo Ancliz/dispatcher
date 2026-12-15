@@ -39,7 +39,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `captured` | info | `kind`; capture mode saved a request instead of sending it |
 | `tool_called` | info | The local model called a tool: `tool`, `ok`, `seconds`, `chars` (of the result), `asking` (only its question was made, for a spoken yes); never what it was given or returned |
 | `confirm_asked` | info | `tool`; a destructive call is waiting for a spoken yes |
-| `confirm_answered` | info | `tool`, `answer` (`yes`, `no`, or null for anything else or nothing); it ran only on `yes` |
+| `confirm_answered` | info | `tool`, `answer` (`yes`, `no`, or null for anything else, nothing, or a question that couldn't be asked); it ran only on `yes` |
+| `switch_unknown` | warning | `entity`, `reason`: a switch that asks for more care couldn't be read, so it counts as on |
 | `confirm_failed` | error | `satellite`, `reason`: the question couldn't be asked, so nothing was done |
 | `tool_error` | error | `tool`; the traceback: a tool raised something other than a `ToolError` |
 | `held` | info | `job`, `kind`, `terms` (how many); the terms are in `msg` |

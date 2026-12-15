@@ -130,8 +130,9 @@ class House:
     def confirm(self, question: str, then: Callable[[bool | None], Awaitable[str]]) -> bool:
         """Have the satellite last spoken to ask `question` and listen for yes or no, once it's finished
         what it's saying, then say what `then(answer)` returns there: answer is True for yes, False for
-        no, and None for anything else or nothing. The answer is heard by Home Assistant and comes back
-        here, so the language model can't give it. Returns False if there's no satellite to ask on."""
+        no, and None for anything else or nothing, or if the question couldn't be asked. The answer is
+        heard by Home Assistant and comes back here, so the language model can't give it. Returns False
+        if there's no satellite to ask on, and then `then` isn't called."""
         satellite = self.satellites.last()
         if self.home is None or not self.connected or not satellite:
             return False
@@ -146,6 +147,7 @@ class House:
         except HomeAssistantError as err:
             log.error("couldn't ask on %s: %s", satellite, err,
                       extra={"event": "confirm_failed", "satellite": satellite, "reason": str(err)})
+            await then(None)
             message = UNASKED
         else:
             message = await then({"yes": True, "no": False}.get(heard or ""))
@@ -155,6 +157,19 @@ class House:
         except HomeAssistantError as err:
             log.error("couldn't say the outcome on %s: %s", satellite, err,
                       extra={"event": "announce_failed", "satellite": satellite, "reason": str(err)})
+
+    async def switched_on(self, entity: str) -> bool:
+        """Whether a switch that asks for more care is on. One that doesn't exist is off; one that can't
+        be read counts as on, so a fault never means less care."""
+        if self.home is None:
+            return True
+        try:
+            state = await self.home.state(entity)
+        except HomeAssistantError as err:
+            log.warning("couldn't read %s, so it counts as on: %s", entity, err,
+                        extra={"event": "switch_unknown", "entity": entity, "reason": str(err)})
+            return True
+        return state not in (None, "off")
 
     async def keep_watching(self) -> None:
         """Follow Home Assistant for as long as the service runs. Reconnects after 5 s, backing off to a

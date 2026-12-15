@@ -39,6 +39,14 @@ async def nothing_async() -> None:
     pass
 
 
+def no_satellite(question: str, then: Callable[[bool | None], Awaitable[str]]) -> bool:
+    return False
+
+
+async def counts_as_on(entity: str) -> bool:
+    return True
+
+
 class Plugin:
     """What a plugin's setup returns when it has something to run, such as a server or a timer. Both
     methods do nothing unless overridden. `start` runs once the job workers have started; `stop` runs
@@ -72,6 +80,12 @@ class Context:
         start_talking   turns conversation mode on, so the satellite keeps listening after each reply
         keep_talking    counts as something said, so conversation mode doesn't turn itself off for
                         quiet while something it's waiting for (a long job, say) is still running
+        confirm         has the satellite last spoken to ask a question and listen for yes or no, then
+                        say what `then(answer)` returns: True for yes, False for no, None for neither
+                        or if it couldn't be asked. Returns False, asking nothing, with no satellite.
+                        The language model never hears the question or gives the answer
+        switched_on     whether a Home Assistant switch that asks for more care is on: one that can't
+                        be read counts as on, and one that doesn't exist as off
 
     Kinds, actions and tools added here join the service only if setup returns without raising."""
     name: str
@@ -91,6 +105,8 @@ class Context:
     local_only: Callable[[], bool] = lambda: False
     start_talking: Callable[[], Awaitable[None]] = nothing_async
     keep_talking: Callable[[], None] = nothing
+    confirm: Callable[[str, Callable[[bool | None], Awaitable[str]]], bool] = no_satellite
+    switched_on: Callable[[str], Awaitable[bool]] = counts_as_on
     claims: list[Claim] = field(default_factory=list[Claim])
     kinds: dict[str, Kind] = field(default_factory=dict[str, Kind])
     actions: dict[str, Action] = field(default_factory=dict[str, Action])

@@ -97,6 +97,8 @@ def setup(ctx: Context) -> Plugin:
 | `local_only` | Whether the Local only switch is on: `ctx.local_only()`. While it is, nothing may be sent to Claude, so a plugin that sends anything refuses, as the core does |
 | `start_talking` | Turns conversation mode on: `await ctx.start_talking()`. Does nothing without conversation mode set up |
 | `keep_talking` | Counts as something said, so conversation mode doesn't turn itself off for quiet: `ctx.keep_talking()`, while you wait on something slow that will be spoken |
+| `confirm` | Asks for a spoken yes: `ctx.confirm(question, then)` has the satellite last spoken to ask `question`, then says what `await then(answer)` returns. `answer` is `True` for yes, `False` for no, and `None` for neither, or if it couldn't be asked. Returns `False`, having asked nothing, when there's no satellite. For a tool, give it `confirm` instead |
+| `switched_on` | Whether a Home Assistant switch that asks for more care is on: `await ctx.switched_on("input_boolean.…")`. One that can't be read counts as on, and one that doesn't exist as off |
 
 These are the dispatcher's own parts. Use them, but don't replace them.
 
