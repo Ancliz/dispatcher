@@ -8,7 +8,8 @@ import asyncio, logging
 from dispatcher.house import house
 from dispatcher.jobs.kinds import Kind
 from dispatcher.jobs.store import Jobs
-from support import announcements, answer, answered, boom, override, post, projects, run_dispatcher, until
+from dispatcher.service.api import Api
+from support import announcements, answer, answered, boom, override, post, projects, request, run_dispatcher, until
 
 
 def test_options_are_set_when_home_assistant_is_ready(tmp_path):
@@ -301,3 +302,28 @@ def test_a_conversation_that_can_t_start_isn_t_said_to_have_started(tmp_path, mo
 
     for reply in run_dispatcher(tmp_path, body, url="http://dispatcher"):
         assert reply["speech"].startswith("That didn't work: conversation mode couldn't be turned on")
+
+
+def test_the_interrupter_asks_whether_to_stop_a_reply_and_has_it_listen(tmp_path):
+    async def body(d, fake):
+        await until(lambda: d.house.connected)
+        await fake.change("assist_satellite.study", "processing")
+        await until(lambda: d.house.satellites.last())
+        api = Api(d)
+
+        async def both():
+            return answered(await api.talking(request())), answered(await api.interrupted(request()))
+
+        off = await both()
+        await fake.change(SWITCH, "on")
+        await until(lambda: d.house.talk.on)
+        await fake.change("assist_satellite.study", "responding")
+        on = await both()
+        await fake.change("assist_satellite.study", "idle")
+        await until(lambda: any(c[1] == "start_conversation" for c in fake.calls), timeout=0.8)
+        d.house.talk = None
+        return off, on, await both()
+
+    none = ({"on": False, "satellite": None}, {"listening": False})
+    assert run_dispatcher(tmp_path, body, states={SWITCH: "off", "assist_satellite.study": "idle"}, url="http://dispatcher") == (
+        none, ({"on": True, "satellite": "assist_satellite.study"}, {"listening": True}), none)

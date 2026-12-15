@@ -61,6 +61,8 @@ class Api:
         app.router.add_post("/announce", self.announce)
         app.router.add_post("/override", self.override)
         app.router.add_post("/voice", self.voice)
+        app.router.add_get("/talk", self.talking)
+        app.router.add_post("/talk/interrupted", self.interrupted)
         app.router.add_post("/conversations/local", self.local_turn)
         app.router.add_post("/recall", self.recall)
         app.router.add_get(CLIP_PATH, self.listening)
@@ -167,6 +169,18 @@ class Api:
         except AnnounceError as err:
             return error(str(err), err.status)
         return web.json_response({"option": option, "follow": option == FOLLOW_ME})
+
+    async def talking(self, request: web.Request) -> web.Response:
+        """Whether conversation mode is on, and the satellite it's listening on: {"on", "satellite"}."""
+        talk = self.dispatcher.house.talk
+        on = talk is not None and talk.on
+        return web.json_response({"on": on, "satellite": talk.satellite if talk is not None and on else None})
+
+    async def interrupted(self, request: web.Request) -> web.Response:
+        """You talked over a reply, and the interrupter has stopped it: listen now. {"listening"} says
+        whether it will, which it won't with conversation mode off."""
+        talk = self.dispatcher.house.talk
+        return web.json_response({"listening": talk is not None and talk.interrupt()})
 
     async def voice(self, request: web.Request) -> web.Response:
         """What Home Assistant's voice commands call, with an action and what it needs (see

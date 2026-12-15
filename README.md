@@ -33,6 +33,7 @@ All optional: the dispatcher runs without them.
 | --- | --- | --- |
 | [ollama-primer](../ollama-primer) | Later than 0.1.0, for `/status` | "Is the LLM reachable?" and the like can't be answered, and the local model's answers aren't logged or given recalled notes |
 | [claude-runner](../claude-runner) | 0.1.3 or later with dispatcher 0.5. Its plugin says which dispatchers it works with, and is left out if this one is too old | No Claude Code by voice |
+| [interrupter](../interrupter) | Any, with a dispatcher later than 0.5.0 | A reply can't be interrupted by talking over it, only by "stop" |
 
 ## Guides
 

@@ -244,3 +244,39 @@ def test_an_announcement_just_after_a_stopped_reply_doesn_t_end_the_conversation
         await settle(t)
         return refused, t.on, [c[1] for c in home.calls]
     assert asyncio.run(main()) == (True, True, ["start_conversation", "start_conversation"])
+
+
+def test_after_an_interruption_it_listens_without_the_usual_wait(monkeypatch):
+    monkeypatch.setattr(talk, "SETTLE", 5)
+    monkeypatch.setattr(talk, "PROMPT", 0.01)
+
+    async def main():
+        t, home, states = made()
+        off = t.interrupt()
+        t.changed(SWITCH, "on")
+        stopped(t, states, ("responding",))
+        said = t.interrupt()  # heard of before Home Assistant says it's idle
+        early = list(home.calls)
+        stopped(t, states, ("responding", "idle"))
+        await asyncio.wait_for(settle(t), 1)
+        first = len(home.calls)
+        t.changed("assist_satellite.study", "listening")
+        stopped(t, states, ("idle",))  # or after it, with the usual wait already begun
+        t.interrupt()
+        await asyncio.wait_for(settle(t), 1)
+        return off, said, early, first, [c[1] for c in home.calls]
+    assert asyncio.run(main()) == (False, True, [], 1, ["start_conversation"] * 2)
+
+
+def test_an_interruption_doesn_t_ask_twice(monkeypatch):
+    monkeypatch.setattr(talk, "PROMPT", 0.01)
+
+    async def main():
+        t, home, states = made()
+        t.changed(SWITCH, "on")
+        stopped(t, states, ("idle",))
+        await settle(t)  # asked to listen; it hasn't started yet
+        t.interrupt()
+        await asyncio.sleep(0.05)
+        return [c[1] for c in home.calls]
+    assert asyncio.run(main()) == ["start_conversation"]

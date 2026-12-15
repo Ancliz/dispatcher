@@ -9,7 +9,8 @@ sound is silent, and the next one starts straight away. After a few minutes with
 or if listening again fails, it turns the switch off.
 
 A reply can be stopped while it's spoken (linux-voice-assistant listens for "stop" then), and the satellite
-goes quiet and is asked to listen like after any other.
+goes quiet and is asked to listen like after any other. The interrupter (../interrupter) stops it when you
+talk over it, and then has it asked at once.
 
 Between one listen and the next the microphone is closed for about a second, so words started then
 can be lost. The wake word still works in that time.
@@ -33,6 +34,12 @@ SETTLE = 1.0
 # clip's request finished just after the listen it led to has started. The listen is left alone then,
 # for as long as a listen can last (`listen_seconds`), as Home Assistant may not report it ending.
 STALE = 1.0
+
+# After you interrupt a reply, the satellite is known not to be about to listen by itself, so it's asked to
+# as soon as it's quiet, not after SETTLE. The pause lets Home Assistant finish ending an announcement. That
+# holds for an idle up to INTERRUPTED seconds after the interruption, which can be heard of first
+PROMPT = 0.1
+INTERRUPTED = 2.0
 
 # How long a satellite has to start a listen it was asked for. Home Assistant shows it idle between
 # the clip and the listen (linux-voice-assistant waits half a second before it opens the microphone),
@@ -91,6 +98,7 @@ class Talk:
         # Whether the satellite went quiet before its reply was all written, so the reply was stopped.
         # Home Assistant says responding once it's written, with nothing playing, and never idle again
         self.stopped = False
+        self.interrupted = float("-inf")  # when a reply was last interrupted, until it's been asked to listen
 
     def changed(self, entity: str, state: str) -> None:
         """A watched entity changed: the switch, or a satellite."""
@@ -114,7 +122,9 @@ class Talk:
                 self.cancel()
                 self.stopped = before == "processing"
                 stale = time.monotonic() - self.opened < STALE
-                self.pending = asyncio.create_task(self.listen_again(self.listen_seconds if stale else SETTLE), name="talk")
+                prompt = time.monotonic() - self.interrupted < INTERRUPTED
+                wait = PROMPT if prompt else self.listen_seconds if stale else SETTLE
+                self.pending = asyncio.create_task(self.listen_again(wait), name="talk")
             elif state in ("listening", "processing"):
                 # The listen asked for has started. Not "responding": that's the clip playing before it
                 self.asked = None
@@ -137,6 +147,19 @@ class Talk:
         """Count as something said, so the quiet starts again: while a plugin waits on something slow."""
         if self.on:
             self.last_speech = time.monotonic()
+
+    def interrupt(self) -> bool:
+        """You spoke over a reply and the satellite has stopped it: have it listen as soon as it's quiet.
+        Only for a satellite that isn't about to listen by itself, as two listens at once can leave it
+        stuck. Returns whether conversation mode is on, so it will."""
+        if not self.on or self.satellite is None:
+            return False
+        log.info("interrupted on %s", self.satellite, extra={"event": "talk_interrupted", "satellite": self.satellite})
+        self.last_speech = self.interrupted = time.monotonic()
+        if self.asked is None and self.quiet(self.satellite):
+            self.cancel()
+            self.pending = asyncio.create_task(self.listen_again(PROMPT), name="talk")
+        return True
 
     def heard(self, satellite: str) -> None:
         """A satellite started processing a command: something was said, so the quiet starts again,
@@ -184,6 +207,7 @@ class Talk:
         # Set before the call, which can last until the clip has played
         self.asked = (satellite, now)
         stopped, self.stopped = self.stopped, False
+        self.interrupted = float("-inf")
         try:
             await self.home.call("assist_satellite", "start_conversation", {
                 "entity_id": satellite, "start_media_id": self.clip_url, "preannounce": False,

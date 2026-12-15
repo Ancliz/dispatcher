@@ -310,6 +310,14 @@ Between one listen and the next the microphone is closed for about a second (mea
 the call to the satellite streaming again, plus the moment it takes to notice the satellite has gone
 quiet), so the first word or two said in that time can be lost. The wake word still works then.
 
+### Interrupting a reply
+
+Say "stop" while linux-voice-assistant is speaking and it goes quiet; in conversation mode it then listens
+again. To interrupt by just talking over it, without losing a word, install the
+[interrupter](../../interrupter/README.md), a repo beside this one, on the satellite's machine. It calls `GET /talk`, which says whether conversation mode is on and on which satellite,
+and `POST /talk/interrupted` once it has stopped the reply, for the satellite to listen at once. Outside
+conversation mode it leaves replies alone.
+
 ### Listening past 15 seconds
 
 Home Assistant stops listening 15 seconds after the microphone opens, even mid-sentence, and has no setting
