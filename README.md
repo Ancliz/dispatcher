@@ -5,9 +5,12 @@ anything that identifies your home. The local assistant answers straight away an
 here; the dispatcher strips names, addresses and the shape of your setup, sends what's left to a
 worker, and speaks the answer in the room you're in when it's done.
 
-Version 0.1.3. You ask by voice through Home Assistant. It queues the question, redacts it, holds it
+You ask by voice through Home Assistant. It queues the question, redacts it, holds it
 if it mentions your architecture, asks Claude, and speaks a short answer on the speaker nearest you.
-Questions can belong to a project in the notes repo, and Claude gets that project's background.
+Questions can belong to a project in the notes repo, and Claude gets that project's background. It also
+says how the house's services are, such as whether the local model is up, without asking a model.
+
+[CHANGELOG.md](CHANGELOG.md) has what's in each version; `/health` says which one is running.
 
 ## Setting up
 
@@ -37,7 +40,7 @@ All optional: the dispatcher runs without them.
 | --- | --- |
 | [Jobs](docs/jobs.md) | The job API, the kinds of job, asking Claude, and held jobs |
 | [Announcing](docs/announcing.md) | How the sink for an answer is chosen, the fallback, and `POST /announce` |
-| [Asking by voice](docs/voice.md) | Home Assistant's side, the sentences, handing questions over without saying "ask Claude", local only, conversation mode and follow-ups |
+| [Asking by voice](docs/voice.md) | Home Assistant's side, the sentences, handing questions over without saying "ask Claude", how the services are, local only, conversation mode and follow-ups |
 | [Notes](docs/notes.md) | The notes repo: projects, briefs, proposed decisions and conversation logs |
 | [Redaction](docs/redaction.md) | What the gateway replaces and holds, and the names learned from Home Assistant |
 | [Logs and metrics](docs/logs-and-metrics.md) | The metrics, every logged event, and what was left out on purpose |

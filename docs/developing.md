@@ -34,5 +34,9 @@ conda env create -p .venv -f environment.yml  # also installs the package, for t
 .venv/bin/pyright  # type checks: strict for privacy, homeassistant, claude, notes and announce; logsetup.py is skipped
 ```
 
-`logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer and chatterbox-stream-shim.
-Keep the copies in sync.
+`logsetup.py` is shared, unchanged, with claude-proxy, ollama-primer, chatterbox-stream-shim and
+claude-runner. Keep the copies in sync.
+
+claude-runner's `claude_code` plugin uses this package's own modules (`jobs`, `notes`, `privacy`, `voice` and
+others), so a change to one can break it. Run its tests too, in `../claude-runner`, after changing what it
+imports and before a release: they run against this folder as it is.

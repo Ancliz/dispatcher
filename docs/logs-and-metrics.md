@@ -114,6 +114,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `local_turn_failed` | warning | `reason`: the local model's answer couldn't be logged |
 | `threaded` | info | `job`, `turns` (sent in full), `summed`: a follow-up went with its conversation so far |
 | `briefed` | info | `job`, `project`, `state_chars`, `decisions`, `recalled`: what went with a question; never the notes |
+| `session_noted` | info | `project`, `file`: a plugin's session note was written |
+| `state_revised` | info | `project`, `chars`: a plugin rewrote a `state.md`, for review |
 | `state_over_budget` | warning | `project`, `chars`, `budget`: a `state.md` to trim |
 | `notes_unredacted` | warning | `project`, `count`: real names in the notes, replaced before sending; run `notes check` |
 | `override_failed` | warning | `reason`: the dropdown couldn't be set |

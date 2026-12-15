@@ -12,7 +12,8 @@ DISPATCH_PLUGINS=desktop,claude_code
 
 Each name is a module Python can import: installed into the dispatcher's environment
 (`.venv/bin/pip install -e ../desktop`), or in a folder on `PYTHONPATH`. In Docker, install the plugin
-into the image or mount its folder and set `PYTHONPATH` in `compose.yaml`; neither is set up yet.
+into the image, or mount its folder and set `PYTHONPATH` in a `compose.override.yaml`, as
+[claude-runner's README](../../claude-runner/README.md#the-dispatcher) does.
 
 `GET /health` lists the plugins that loaded. A plugin that fails to import or set up is logged
 (`plugin_failed`) and left out, and the dispatcher runs without it. Anything a plugin added before it
@@ -78,6 +79,9 @@ def setup(ctx: Context) -> Plugin:
   having dealt with the question, or `None` to leave it to the core. Plugins are asked in the order
   they loaded; one whose claim raises is logged (`plugin_claim_failed`) and the question goes on as
   usual. Local only is checked before any plugin is asked.
+- **Which dispatcher it works with:** a plugin that uses more than `ctx` depends on modules that can change in any
+  release. Compare `dispatcher.service.VERSION` before importing them, and raise `PluginError` if it's too old, so
+  the log says that rather than naming a failed import. claude_code's `needs.py` is an example.
 - A name that's already taken, by the dispatcher or a plugin loaded earlier, stops the plugin loading.
 
 ## What a plugin is given
