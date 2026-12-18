@@ -173,9 +173,14 @@ def test_a_paused_search_is_resumed(caplog):
     assert logged.input_tokens == 200 and logged.cache_read_tokens == 50
 
 
-def test_a_refusal_fails():
+def errors_logged(caplog):
+    return [r for r in caplog.records if getattr(r, "event", None) == "error"]
+
+
+def test_a_refusal_fails(caplog):
     with pytest.raises(ClaudeError, match=r"declined to answer \(cyber\)"):
         ask(THINK, "q", message(stop="refusal", details=NS(category="cyber")))
+    assert not errors_logged(caplog)
 
 
 def test_an_answer_cut_short_is_marked():
@@ -183,9 +188,11 @@ def test_an_answer_cut_short_is_marked():
     assert answer.text.endswith("*(The answer was cut short.)*")
 
 
-def test_an_empty_answer_fails():
+def test_an_empty_answer_fails(caplog):
     with pytest.raises(ClaudeError, match="no answer"):
         ask(QUICK, "q", message(stop="end_turn"))
+    [logged] = errors_logged(caplog)
+    assert "no answer" in logged.reason
 
 
 @pytest.mark.parametrize("error, expected", [
@@ -194,9 +201,12 @@ def test_an_empty_answer_fails():
     (api_error(anthropic.InternalServerError, 500), r"failed \(500\)"),
     (TypeError("Could not resolve authentication method."), "no Claude API credentials")
 ])
-def test_api_errors(error, expected):
+def test_api_errors(caplog, error, expected):
     with pytest.raises(ClaudeError, match=expected):
         ask(QUICK, "q", error)
+    [logged] = errors_logged(caplog)
+    assert (logged.kind, logged.model, logged.levelname) == ("quick", "claude-haiku-5-5", "ERROR")
+    assert logged.seconds >= 0 and str(logged.reason) in str(logged.getMessage())
 
 
 def test_capture_mode_saves_without_sending(tmp_path):

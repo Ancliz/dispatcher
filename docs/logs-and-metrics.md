@@ -35,6 +35,7 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `request` | info | `kind`, `model`; the whole redacted request in `msg`, as the audit of what was sent |
 | `reply` | info | `kind`, `model`, `seconds`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `searches`, `stop_reason`; never the answer |
 | `refused` | warning | Claude declined: `category`, and the `reply` fields |
+| `error` | error | `kind`, `model`, `reason`, `seconds` (none if nothing was sent): Claude gave no answer, such as a refused key, a rate limit or no connection. The job then fails |
 | `cut_short` | warning | The answer reached its token limit; the `reply` fields |
 | `captured` | info | `kind`; capture mode saved a request instead of sending it |
 | `tool_called` | info | The local model called a tool: `tool`, `ok`, `seconds`, `chars` (of the result), `asking` (only its question was made, for a spoken yes); never what it was given or returned |

@@ -41,6 +41,14 @@ class Claude:
                  extra={"event": "captured", "kind": route.name})
         return Answer("Captured; nothing was sent.", f"Captured to {path}; nothing was sent to Claude.")
 
+    def failed(self, route: Route, reason: str, began: float | None = None) -> ClaudeError:
+        """Logs a request that got no answer, and returns the error to raise. A refusal logs `refused` instead."""
+        extra: dict[str, Any] = {"event": "error", "kind": route.name, "model": route.model, "reason": reason}
+        if began is not None:
+            extra["seconds"] = round(time.perf_counter() - began, 3)
+        log.error("a %s request failed: %s", route.name, reason, extra=extra)
+        return ClaudeError(reason)
+
     async def ask(self, route: Route, text: str, on_say: Callable[[str], object] | None = None,
                   background: str | None = None, history: Sequence[Turn] = (), earlier: str | None = None) -> Answer:
         """Ask Claude. `text` and `background` must already be redacted. Raises ClaudeError if there's no
@@ -52,7 +60,7 @@ class Claude:
         if self.mode == "capture":
             return self.capture(route, body)
         if self.client is None:
-            raise ClaudeError("there's no Claude client")
+            raise self.failed(route, "there's no Claude client")
         began = time.perf_counter()
         usage = {"input_tokens": 0, "output_tokens": 0, "cache_read_tokens": 0, "cache_write_tokens": 0}
         content: list[Any] = []
@@ -84,20 +92,20 @@ class Claude:
                 # A server tool (web search) paused; sending its turn back resumes it
                 messages = [*body["messages"], {"role": "assistant", "content": list(content)}]
         except anthropic.AuthenticationError:
-            raise ClaudeError("the Claude API refused the key; check ANTHROPIC_API_KEY") from None
+            raise self.failed(route, "the Claude API refused the key; check ANTHROPIC_API_KEY", began) from None
         except anthropic.RateLimitError:
-            raise ClaudeError("the Claude API is rate limiting; try again shortly") from None
+            raise self.failed(route, "the Claude API is rate limiting; try again shortly", began) from None
         except anthropic.BadRequestError as err:
-            raise ClaudeError(f"the Claude API rejected the request: {err.message}") from None
+            raise self.failed(route, f"the Claude API rejected the request: {err.message}", began) from None
         except anthropic.APIStatusError as err:
-            raise ClaudeError(f"the Claude API failed ({err.status_code}): {err.message}") from None
+            raise self.failed(route, f"the Claude API failed ({err.status_code}): {err.message}", began) from None
         except anthropic.APIConnectionError:
-            raise ClaudeError("cannot reach the Claude API") from None
+            raise self.failed(route, "cannot reach the Claude API", began) from None
         except TypeError as err:
             # The SDK raises this, not an API error, when it finds no credentials at all
             if "authentication" not in str(err):
                 raise
-            raise ClaudeError("there are no Claude API credentials; set ANTHROPIC_API_KEY") from None
+            raise self.failed(route, "there are no Claude API credentials; set ANTHROPIC_API_KEY", began) from None
 
         answer, searches = joined(content)
         stop = message.stop_reason if message is not None else None
@@ -111,7 +119,7 @@ class Claude:
                         extra={"event": "refused", "category": category, **stats})
             raise ClaudeError(f"Claude declined to answer ({category})")
         if not answer.strip():
-            raise ClaudeError(f"Claude gave no answer (it stopped with {stop})")
+            raise self.failed(route, f"Claude gave no answer (it stopped with {stop})", began)
         say, full = split_say(answer)
         # An answer cut short may have half a block, so it's left as it is
         full, memory = split_memory(full) if stop != "max_tokens" else (full, None)
