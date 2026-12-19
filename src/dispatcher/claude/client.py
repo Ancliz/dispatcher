@@ -55,8 +55,12 @@ class Claude:
         usable answer. `on_say`, if given, gets the SAY: line as soon as it's written, while the rest is
         still coming. `background`, `history` and `earlier` go before `text` (see prompt.build())."""
         body = build(route, text, background, history, earlier)
-        log.info("sending %s", json.dumps(body, ensure_ascii=False), extra={"event": "request", "kind": route.name,
-                                                                              "model": route.model})
+        sent = json.dumps(body, ensure_ascii=False)
+        log.info("sending a %s request to %s: %d message(s), %d characters", route.name, route.model,
+                 len(body["messages"]), len(sent), extra={"event": "request", "kind": route.name, "model": route.model,
+                                                          "messages": len(body["messages"]), "chars": len(sent)})
+        # The whole request is the audit of what was sent, but too long to log at info every time
+        log.debug("sending %s", sent, extra={"event": "request_body", "kind": route.name, "model": route.model})
         if self.mode == "capture":
             return self.capture(route, body)
         if self.client is None:

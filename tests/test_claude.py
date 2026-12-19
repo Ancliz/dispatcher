@@ -160,6 +160,15 @@ def test_ask(caplog):
     assert sent[0]["messages"] == [{"role": "user", "content": "why is <HOST-1> slow"}]
 
 
+def test_the_whole_request_is_logged_only_at_debug(caplog):
+    caplog.set_level(logging.DEBUG, logger="dispatcher")
+    ask(QUICK, "why is <HOST-1> slow", message(text("SAY: Full disk.")))
+    [request] = [r for r in caplog.records if getattr(r, "event", None) == "request"]
+    [body] = [r for r in caplog.records if getattr(r, "event", None) == "request_body"]
+    assert request.levelname == "INFO" and "<HOST-1>" not in request.getMessage() and request.messages == 1
+    assert body.levelname == "DEBUG" and "<HOST-1>" in body.getMessage()
+
+
 def test_a_paused_search_is_resumed(caplog):
     caplog.set_level(logging.INFO, logger="dispatcher")
     first = message(text("SAY: Looking"), NS(type="server_tool_use", name="web_search"), stop="pause_turn")

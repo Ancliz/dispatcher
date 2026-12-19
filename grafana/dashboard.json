@@ -2677,7 +2677,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "{$selector} | json | event=\"request\" | line_format \"{{.kind}}: {{.msg}}\""
+          "expr": "{$selector} | json | event=~\"request|request_body\" | line_format \"{{.kind}}: {{.msg}}\""
         }
       ],
       "options": {

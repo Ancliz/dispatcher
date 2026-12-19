@@ -32,7 +32,8 @@ names the job after the container. compose.yaml sets both labels, so the job is 
 | `done` | info | `job`, `kind`, `seconds` |
 | `failed` | error | `job`, `kind`, `seconds`; the traceback |
 | `rejected` | info | `reason` |
-| `request` | info | `kind`, `model`; the whole redacted request in `msg`, as the audit of what was sent |
+| `request` | info | `kind`, `model`, `messages` (turns sent), `chars` (of the request) |
+| `request_body` | debug | `kind`, `model`; the whole redacted request in `msg`, as the audit of what was sent. Set `LOG_LEVEL=debug` to log it |
 | `reply` | info | `kind`, `model`, `seconds`, `input_tokens`, `cache_read_tokens`, `cache_write_tokens`, `output_tokens`, `searches`, `stop_reason`; never the answer |
 | `refused` | warning | Claude declined: `category`, and the `reply` fields |
 | `error` | error | `kind`, `model`, `reason`, `seconds` (none if nothing was sent): Claude gave no answer, such as a refused key, a rate limit or no connection. The job then fails |
