@@ -3,7 +3,7 @@
 import argparse, os, subprocess, sys
 from pathlib import Path
 
-from dispatcher.cli.defaults import SRC, Defaults, command, gateway
+from dispatcher.cli.defaults import DEFAULTS, SRC, command_parser, gateway
 from dispatcher.notes import NotesError, hook
 from dispatcher.notes.index import Index
 from dispatcher.notes.repo import Notes
@@ -85,22 +85,27 @@ def search(args: argparse.Namespace) -> None:
         print(f"{hit.name}  {hit.title}  ({hit.decided})")
 
 
-def parser(d: Defaults) -> argparse.ArgumentParser:
-    p = command("notes", "The notes repo.", d)
-    p.add_argument("--notes", default=d.notes, help="the notes repo")
-    sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("init", help=init.__doc__).set_defaults(run=init)
+COMMANDS = {"init": init, "check": check, "redact": redact, "proposed": proposed, "search": search}
+
+
+def run(args: argparse.Namespace) -> None:
+    """Run the notes command the arguments name."""
+    COMMANDS[args.command](args)
+
+
+def parser() -> argparse.ArgumentParser:
+    parser = command_parser("notes", "The notes repo.")
+    parser.add_argument("--notes", default=DEFAULTS.notes, help="the notes repo")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("init", help=init.__doc__)
     c = sub.add_parser("check", help=check.__doc__)
     c.add_argument("files", nargs="*", help="the notes to check")
     c.add_argument("--staged", action="store_true", help="check what's staged in the git repo here")
-    c.set_defaults(run=check)
     r = sub.add_parser("redact", help=redact.__doc__)
     r.add_argument("files", nargs="+", help="the notes to redact in place")
-    r.set_defaults(run=redact)
-    sub.add_parser("proposed", help=proposed.__doc__).set_defaults(run=proposed)
+    sub.add_parser("proposed", help=proposed.__doc__)
     s = sub.add_parser("search", help=search.__doc__)
     s.add_argument("project")
     s.add_argument("text", nargs="+")
     s.add_argument("--limit", type=int, default=5)
-    s.set_defaults(run=search)
-    return p
+    return parser

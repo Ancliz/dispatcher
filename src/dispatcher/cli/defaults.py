@@ -1,8 +1,9 @@
-"""Where things are, and what the options default to."""
+"""Where things are, what the options default to, and where Home Assistant is."""
 
 import argparse, os
 from dataclasses import dataclass
 
+from dispatcher.homeassistant import HAAccess
 from dispatcher.privacy.gateway import PrivacyGateway
 
 # src/, which holds the dispatcher package, so the notes repo's hook can find it without an install
@@ -16,23 +17,24 @@ class Defaults:
     """What the options default to, from the environment (see .env.example)."""
     data: str
     notes: str
-    ha_url: str
-    ha_token: str
 
 
-def defaults() -> Defaults:
-    env = os.environ.get
-    # The notes repo, "memory", lives beside this project by default
-    return Defaults(env("DISPATCH_DATA", os.path.join(ROOT, "data")),
-                    env("DISPATCH_NOTES", os.path.join(os.path.dirname(ROOT), "memory")),
-                    env("HA_URL", ""), env("HA_TOKEN", ""))
+# The notes repo, "memory", lives beside this project by default
+DEFAULTS = Defaults(os.environ.get("DISPATCH_DATA", os.path.join(ROOT, "data")),
+                    os.environ.get("DISPATCH_NOTES", os.path.join(os.path.dirname(ROOT), "memory")))
 
 
-def command(name: str, description: str | None, d: Defaults) -> argparse.ArgumentParser:
+def homeassistant() -> HAAccess:
+    """Where Home Assistant is and the token for it, from HA_URL and HA_TOKEN. Not an option's default:
+    no option sets them."""
+    return HAAccess(os.environ.get("HA_URL", ""), os.environ.get("HA_TOKEN", ""))
+
+
+def command_parser(name: str, description: str | None) -> argparse.ArgumentParser:
     """The parser for 'dispatcher NAME', with --data."""
-    p = argparse.ArgumentParser(prog=f"dispatcher {name}", description=description)
-    p.add_argument("--data", default=d.data, help="where jobs and private files live")
-    return p
+    parser = argparse.ArgumentParser(prog=f"dispatcher {name}", description=description)
+    parser.add_argument("--data", default=DEFAULTS.data, help="where jobs and private files live")
+    return parser
 
 
 def gateway(args: argparse.Namespace) -> PrivacyGateway:

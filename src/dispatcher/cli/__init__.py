@@ -14,12 +14,19 @@
 import sys
 
 from dispatcher.cli import commands, notes, serve
-from dispatcher.cli.defaults import defaults
+from dispatcher.cli.defaults import homeassistant
+
+
+COMMANDS = {"redact": (commands.redact_parser, commands.redact),
+            "restore": (commands.restore_parser, commands.restore),
+            "learn": (commands.learn_parser, lambda args: commands.learn(args, homeassistant())),
+            "notes": (notes.parser, notes.run)}
 
 
 def main() -> None:
-    d = defaults()
-    command = {"redact": commands.redact_parser, "restore": commands.restore_parser,
-               "learn": commands.learn_parser, "notes": notes.parser}.get(sys.argv[1] if len(sys.argv) > 1 else "")
-    args = command(d).parse_args(sys.argv[2:]) if command else serve.parser(d).parse_args()
-    args.run(args)
+    name = sys.argv[1] if len(sys.argv) > 1 else ""
+    if name in COMMANDS:
+        parser, run = COMMANDS[name]
+        run(parser().parse_args(sys.argv[2:]))
+    else:
+        serve.run(serve.parser().parse_args(), homeassistant())

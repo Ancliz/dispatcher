@@ -2,7 +2,8 @@
 
 import argparse, asyncio, os, sys
 
-from dispatcher.cli.defaults import Defaults, command, gateway
+from dispatcher.cli.defaults import command_parser, gateway
+from dispatcher.homeassistant import HAAccess
 from dispatcher.homeassistant import HomeAssistantError
 from dispatcher.homeassistant.names import changes, fetch, names, single_words, union
 from dispatcher.privacy import PrivacyGatewayError
@@ -27,13 +28,12 @@ def redact(args: argparse.Namespace) -> None:
         print(f"\nHeld until approved, for mentioning: {', '.join(out.architecture)}")
 
 
-def redact_parser(d: Defaults) -> argparse.ArgumentParser:
-    p = command("redact", redact.__doc__, d)
-    p.add_argument("text", nargs="*", help="the text to check (default: read from stdin)")
-    p.add_argument("--secrets-only", action="store_true",
+def redact_parser() -> argparse.ArgumentParser:
+    parser = command_parser("redact", redact.__doc__)
+    parser.add_argument("text", nargs="*", help="the text to check (default: read from stdin)")
+    parser.add_argument("--secrets-only", action="store_true",
                    help="replace only secrets and personal details, as the secrets-only mode does")
-    p.set_defaults(run=redact)
-    return p
+    return parser
 
 
 def restore(args: argparse.Namespace) -> None:
@@ -48,20 +48,19 @@ def restore(args: argparse.Namespace) -> None:
         sys.exit(str(err))
 
 
-def restore_parser(d: Defaults) -> argparse.ArgumentParser:
-    p = command("restore", restore.__doc__, d)
-    p.add_argument("file", help="the note to read")
-    p.set_defaults(run=restore)
-    return p
+def restore_parser() -> argparse.ArgumentParser:
+    parser = command_parser("restore", restore.__doc__)
+    parser.add_argument("file", help="the note to read")
+    return parser
 
 
-def learn(args: argparse.Namespace) -> None:
+def learn(args: argparse.Namespace, ha: HAAccess) -> None:
     """Read the home's names from Home Assistant now, and show what was found."""
-    if not (args.ha_url and args.ha_token):
+    if not ha:
         sys.exit("set HA_URL and HA_TOKEN (in .env) to learn from Home Assistant")
     path = os.path.join(args.data, "private", "learned.json")
     try:
-        found = names(asyncio.run(fetch(args.ha_url, args.ha_token)))
+        found = names(asyncio.run(fetch(ha.url, ha.token)))
         old = {} if args.forget else read_learned(path)
     except (HomeAssistantError, PrivacyGatewayError) as err:
         sys.exit(str(err))
@@ -81,9 +80,8 @@ def learn(args: argparse.Namespace) -> None:
         print(f"\nSaved to {path}.")
 
 
-def learn_parser(d: Defaults) -> argparse.ArgumentParser:
-    p = command("learn", learn.__doc__, d)
-    p.add_argument("--dry-run", action="store_true", help="show what would be learned without saving it")
-    p.add_argument("--forget", action="store_true", help="drop names learned before that Home Assistant no longer has")
-    p.set_defaults(run=learn, ha_url=d.ha_url, ha_token=d.ha_token)
-    return p
+def learn_parser() -> argparse.ArgumentParser:
+    parser = command_parser("learn", learn.__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="show what would be learned without saving it")
+    parser.add_argument("--forget", action="store_true", help="drop names learned before that Home Assistant no longer has")
+    return parser

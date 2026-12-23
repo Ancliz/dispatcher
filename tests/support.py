@@ -9,6 +9,7 @@ from typing import Any, cast
 import yaml
 from aiohttp import web
 
+from dispatcher.homeassistant import HAAccess
 from dispatcher.jobs import JobError
 from dispatcher.service.api import Api
 from dispatcher.service.app import Dispatcher
@@ -129,9 +130,9 @@ async def until(condition, timeout=5.0):
         await asyncio.sleep(0.01)
 
 
-def args(tmp_path, url):
+def args(tmp_path):
     return argparse.Namespace(
-        data=str(tmp_path), ha_url=url, ha_token=TOKEN, concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
+        data=str(tmp_path), concurrency=1, echo_seconds=0, learn_hours=0, mode="capture",
         quick_model="claude-haiku-5-5", quick_effort="low", think_model="claude-opus-5-5", think_effort="high",
         search_uses=0, fallbacks=False, override_entity="input_select.claude_updates_to",
         project_entity="input_select.claude_project", notes=str(tmp_path / "notes"), state_budget=8000,
@@ -151,7 +152,8 @@ def run_dispatcher(tmp_path, body, states=None, targets=TARGETS, plugins=(), **o
     async def main():
         selects = {"input_select.claude_updates_to": "Follow me", "input_select.claude_project": "Automatic"}
         fake = FakeHA(states={**selects, **(states or {})})
-        d = Dispatcher(argparse.Namespace(**{**vars(args(tmp_path, await fake.start())), "plugins": list(plugins), **options}))
+        ha = HAAccess(await fake.start(), TOKEN)
+        d = Dispatcher(argparse.Namespace(**{**vars(args(tmp_path)), "plugins": list(plugins), **options}), ha)
         await d.start()
         try:
             return await body(d, fake)

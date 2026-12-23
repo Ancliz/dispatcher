@@ -8,6 +8,7 @@ from aiohttp import web
 
 from dispatcher.announce import AnnounceError
 from dispatcher.announce.router import FOLLOW_ME
+from dispatcher.homeassistant import HAAccess
 from dispatcher.house.talk import CLIP_PATH, clip
 from dispatcher.jobs import Conflict, NotFound
 from dispatcher.jobs.store import STATUSES
@@ -228,9 +229,9 @@ class Api:
         return web.Response(body=self.clip, content_type="audio/wav")
 
 
-async def make_app(args: argparse.Namespace) -> web.Application:
+async def make_app(args: argparse.Namespace, ha: HAAccess) -> web.Application:
     """The web app, made inside the event loop, so the dispatcher can be too."""
-    dispatcher = Dispatcher(args)
+    dispatcher = Dispatcher(args, ha)
     app = web.Application()
     Api(dispatcher).add_routes(app)
 

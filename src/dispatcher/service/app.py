@@ -4,6 +4,7 @@ import argparse, asyncio, logging, os
 
 from dispatcher.claude.client import Claude
 from dispatcher.claude.prompt import Route
+from dispatcher.homeassistant import HAAccess
 from dispatcher.house.house import House
 from dispatcher.jobs.kinds import echo
 from dispatcher.jobs.store import Jobs, now_iso
@@ -36,8 +37,9 @@ def has_credentials() -> bool:
 class Dispatcher:
     """Make it inside the event loop; `args` are the options cli/serve.py takes."""
 
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, ha: HAAccess):
         self.args = args
+        self.ha = ha
         self.started = now_iso()
         os.makedirs(args.data, exist_ok=True)
         log.info("data in %s", args.data)
@@ -68,7 +70,7 @@ class Dispatcher:
         self.embedding: asyncio.Task[None] | None = None
         # The kinds and the finished jobs' announcer need the store, so they're given to it once made
         self.jobs = Jobs(os.path.join(args.data, "jobs.db"), {}, args.concurrency)
-        self.house = House(args, self.jobs, self.notes.projects)
+        self.house = House(args, ha, self.jobs, self.notes.projects)
         self.jobs.on_finish = self.house.answers.finished
         asker = Asker(args, self.ready_gateway, self.claude, self.jobs, self.notes, self.index, self.house.answers.follow_up)
         self.jobs.kinds.update({"echo": echo(args.echo_seconds), "redact": redacting(self.ready_gateway),
@@ -88,7 +90,7 @@ class Dispatcher:
         self.plugins = Plugins()
         self.plugins.load(args.plugins, self.context, self.jobs.kinds, self.voice.actions, self.toolbox.extra,
                           self.voice.claims)
-        self.learner = Learner(args.ha_url, args.ha_token, os.path.join(self.private, "learned.json"), args.learn_hours)
+        self.learner = Learner(ha.url, ha.token, os.path.join(self.private, "learned.json"), args.learn_hours)
         self.learning: asyncio.Task[None] | None = None
 
     def context(self, name: str) -> Context:
@@ -127,7 +129,7 @@ class Dispatcher:
         if self.embedder is not None:
             self.embedding = asyncio.create_task(self.load_embedder(self.embedder), name="embedder")
         await self.plugins.start()
-        if not (self.args.ha_url and self.args.ha_token):
+        if not self.ha:
             log.info("not learning names from Home Assistant or announcing: HA_URL and HA_TOKEN aren't both set")
             return
         if self.args.learn_hours <= 0:

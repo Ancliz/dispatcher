@@ -10,7 +10,7 @@ from dispatcher.announce.answers import Answers
 from dispatcher.announce.router import Router
 from dispatcher.announce.speaker import Speaker
 from dispatcher.announce.targets import TargetsError
-from dispatcher.homeassistant import HomeAssistantError
+from dispatcher.homeassistant import HAAccess, HomeAssistantError
 from dispatcher.homeassistant.client import Client
 from dispatcher.house.satellites import Satellites
 from dispatcher.house.selects import Selects
@@ -37,9 +37,9 @@ class House:
     """Make it inside the event loop. `args` are the service's options, and `projects()` lists the
     notes projects; it may raise NotesError."""
 
-    def __init__(self, args: argparse.Namespace, jobs: Jobs, projects: Callable[[], list[str]]):
+    def __init__(self, args: argparse.Namespace, ha: HAAccess, jobs: Jobs, projects: Callable[[], list[str]]):
         self.args = args
-        self.home = Client(args.ha_url, args.ha_token) if args.ha_url and args.ha_token else None
+        self.home = Client(ha.url, ha.token) if ha else None
         self.router = Router(os.path.join(args.data, "targets.yaml"))
         self.connected = False
         self.local_only = False  # while the local only switch is on, nothing goes to Claude

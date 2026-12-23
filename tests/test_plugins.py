@@ -9,7 +9,6 @@ import pytest
 
 import sample_plugin
 from dispatcher.cli.serve import names, parser
-from dispatcher.cli.defaults import defaults
 from dispatcher.service.api import Api
 from dispatcher.voice.replies import PLUGIN_FAILED, TOOL_NOTE
 from support import answer, answered, request, run_dispatcher, say, until
@@ -107,8 +106,8 @@ def test_a_plugin_that_fails_is_left_out(tmp_path, broken_plugins, caplog):
 
 def test_plugins_are_named_in_the_environment(monkeypatch):
     monkeypatch.setenv("DISPATCH_PLUGINS", " desktop, ,claude_code ")
-    assert parser(defaults()).parse_args([]).plugins == ["desktop", "claude_code"]
-    assert parser(defaults()).parse_args(["--plugins", "a,b"]).plugins == ["a", "b"]
+    assert parser().parse_args([]).plugins == ["desktop", "claude_code"]
+    assert parser().parse_args(["--plugins", "a,b"]).plugins == ["a", "b"]
     assert names("") == []
 
 
